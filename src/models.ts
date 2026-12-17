@@ -1,7 +1,12 @@
 import * as T from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { MAP_HALF, type Obstacle } from "./types";
+import {
+  MAP_HALF,
+  airframe as spec,
+  type Obstacle,
+  type Scene,
+} from "./types.ts";
 type G = T.Group;
 type C = string | number;
 export function random(seed: number) {
@@ -119,10 +124,17 @@ export function aircraft() {
   ]) {
     rod(g, c, x, -0.24, 0, r, 0.027).rotation.z = Math.PI / 2;
   }
+  // Top-mounted LiDAR hub at the same elevation as the simulated rays.
+  const lidar = spec.lidarHeight / spec.modelScale;
+  rod(g, black, 0, lidar - 0.02, 0, 0.094, 0.055);
+  rod(g, accent, 0, lidar, 0, 0.096, 0.014);
+  rod(g, metal, 0, lidar + 0.016, 0, 0.09, 0.018);
+  const offset = spec.motorOffset / spec.modelScale;
+  const radius = spec.rotorRadius / spec.modelScale;
   for (const a of [-1, 1]) {
     for (const b of [-1, 1]) {
-      const X = a * 0.54,
-        Z = b * 0.54;
+      const X = a * offset,
+        Z = b * offset;
       const arm = box(
         g,
         metal,
@@ -221,7 +233,7 @@ export function aircraft() {
       blades.userData.spin = a * b;
       group.add(blades);
       const disc = new T.Mesh(
-        new T.CircleGeometry(0.418, 48),
+        new T.CircleGeometry(radius, 48),
         new T.MeshBasicMaterial({
           color: 0x17212b,
           transparent: true,
@@ -234,7 +246,7 @@ export function aircraft() {
       disc.position.set(X, 0.2, Z);
       group.add(disc);
       const edge = new T.Mesh(
-        new T.RingGeometry(0.403, 0.421, 48),
+        new T.RingGeometry(radius - 0.018, radius, 48),
         new T.MeshBasicMaterial({
           color: 0x12181d,
           transparent: true,
@@ -263,6 +275,7 @@ export function aircraft() {
       box(g, metal, -0.09 + i * 0.044, 0.06, a * 0.243, 0.012, 0.05, 0.011);
   }
   group.add(bake(g));
+  group.scale.setScalar(spec.modelScale);
   return group;
 }
 
@@ -276,10 +289,10 @@ function mesa(
   rng: () => number,
   distant = false,
 ) {
-  const n = distant ? 10 : 15;
+  const n = distant ? 10 : 32;
   const phases = Array.from(
     { length: n },
-    (_, i) => ((i + rng() * 0.54) * Math.PI * 2) / n,
+    (_, i) => ((i + (distant ? rng() * 0.54 : 0)) * Math.PI * 2) / n,
   );
   const sizes = phases.map(() => 0.88 + rng() * 0.18);
   const rise = phases.map(() => 0.88 + rng() * 0.13);
@@ -291,7 +304,7 @@ function mesa(
         [1, 0.58],
       ]
     : [
-        [-0.1, 1.04],
+        [0, 1],
         [0.14, 1.02],
         [0.32, 0.9],
         [0.355, 0.83],
@@ -314,10 +327,18 @@ function mesa(
   for (let k = 0; k < bands.length; k++) {
     const [t, scale] = bands[k];
     const next = phases.map((p, i) => {
-      const l = (sizes[i] * scale + (0.5 - rng()) * 0.08) * r;
+      // Interactive pillars have a cylindrical collision hull. Keep their
+      // layered relief inside it, with a level cap and full-radius rim.
+      const rim = k === 0 || k === bands.length - 1;
+      const l = distant
+        ? (sizes[i] * scale + (0.5 - rng()) * 0.08) * r
+        : r * (rim ? 1 : 0.968 + (scale - 0.59) * 0.038 + rng() * 0.015);
+      const y = distant
+        ? rise[i] * t + (rng() - 0.5) * 0.028
+        : t + (rim ? 0 : Math.sin(3 * p) * 0.038 + (rng() - 0.5) * 0.024);
       return new T.Vector3(
-        x + l * Math.cos(p) + t * r * 0.1,
-        h * (rise[i] * t + (rng() - 0.5) * 0.028),
+        x + l * Math.cos(p) + (distant ? t * r * 0.1 : 0),
+        h * y,
         z + l * Math.sin(p),
       );
     });
@@ -331,7 +352,11 @@ function mesa(
         rgb.push(...col.toArray());
       }
       if (k === bands.length - 1) {
-        for (const pt of [next[i], new T.Vector3(x, h * 0.96, z), next[j]]) {
+        for (const pt of [
+          next[i],
+          new T.Vector3(x, distant ? h * 0.96 : h, z),
+          next[j],
+        ]) {
           pts.push(...pt.toArray());
           rgb.push(...new T.Color(0xe8ac79).toArray());
         }
@@ -360,7 +385,22 @@ export function obstacle(o: Obstacle) {
     for (const y of [0.08, 0.82, 0.91])
       rod(g, 0xe69a32, 0, h * y, 0, w * 0.505, 0.048 * h, 32);
   } else if (o.kind === "box") {
-    box(g, 0x8193a1, 0, h / 2, 0, w, h, d, 0.025);
+    box(g, 0x455c74, 0, h / 2, 0, w, h, d, 0.025);
+    // High-contrast end caps stay legible in the top-down planning view.
+    const longX = w >= d;
+    for (const sign of [-1, 1]) {
+      const end = sign * 0.47;
+      box(
+        g,
+        0xf2bc62,
+        longX ? end * w : 0,
+        h,
+        longX ? 0 : end * d,
+        w * (longX ? 0.056 : 0.94),
+        0.008 * h,
+        d * (longX ? 0.94 : 0.056),
+      );
+    }
     for (const y of [0.08, 0.92])
       box(g, 0xf2bc62, 0, h * y, 0, w + 0.018, 0.05 * h, d + 0.018);
   } else {
@@ -448,6 +488,16 @@ export function obstacle(o: Obstacle) {
   if (g.children.length) {
     const m = bake(g);
     if (o.kind === "container" && w < d) m.rotation.y = Math.PI / 2;
+    // Include ribs, handles and paint in the requested outer dimensions.
+    const bounds = new T.Box3().setFromObject(m);
+    const size = bounds.getSize(new T.Vector3());
+    const center = bounds.getCenter(new T.Vector3());
+    base.scale.set(
+      w / size.x,
+      h / size.y,
+      (o.kind === "column" ? w : d) / size.z,
+    );
+    m.position.set(-center.x, -bounds.min.y, -center.z);
     base.add(m);
   }
   base.position.set(o.x, o.z, -o.y);
@@ -557,15 +607,23 @@ export function desert() {
     if (i % 5 === 0) tuft(x + 1, z, 0.65);
     if (i % 9 === 0) cactus(x - 1.6, z, 1.3 + rng() * 1.3);
   }
-  base.add(bake(small, true));
+  // Non-colliding ground dressing should stay below the flight corridor.
+  const dressing = bake(small, true);
+  dressing.scale.setScalar(0.5);
+  base.add(dressing);
   return base;
 }
-export function ground(canyon: boolean, grid: boolean) {
+export function ground(terrain: Scene["terrain"], grid: boolean) {
+  const canyon = terrain === "canyon";
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1024;
   const ctx = canvas.getContext("2d")!,
     rng = random(121);
-  ctx.fillStyle = canyon ? "#e9b883" : "#89949a";
+  ctx.fillStyle = canyon
+    ? "#e9b883"
+    : terrain === "slalom"
+      ? "#526371"
+      : "#89949a";
   ctx.fillRect(0, 0, 1024, 1024);
   if (canyon)
     for (let i = 0; i < 18000; i++) {

@@ -83,6 +83,10 @@ class EngineTest(unittest.TestCase):
         cfg.obstacles = [
             Obstacle(kind="box", x=0.9, y=0.54, w=0.1, d=0.1, h=3, id="thin")
         ]
+        # This obstacle used to graze a rotor on the old 1.92 m frame.
+        self.assertIsNone(Engine(cfg).contact)
+        cfg.obstacles[0].x = 0.45
+        cfg.obstacles[0].y = 0.27
         self.assertEqual(Engine(cfg).contact, ("A", "thin"))
         cfg.obstacles[0].y = 0
         self.assertIsNone(Engine(cfg).contact)
@@ -172,6 +176,23 @@ class EngineTest(unittest.TestCase):
                     for o in scene.obstacles
                 )
             )
+
+    def test_scale_and_clearance(self):
+        scene = demo("canyon")
+        for obj in scene.obstacles + demo("yard").obstacles:
+            if obj.kind == "container":
+                self.assertEqual(sorted([obj.w, obj.d]), [2.44, 6.06])
+                self.assertEqual(obj.h, 2.59)
+                self.assertIn(obj.z, [0, obj.h])
+        drone = Aircraft(id="lead", start=(0, 0, 2), yaw=0)
+        wall = Obstacle(id="wall", kind="box", x=1, y=0, w=1, d=3, h=4)
+        cfg = Scene(drones=[drone], obstacles=[wall], waypoints=[])
+        e = Engine(cfg)
+        self.assertIsNone(e.contact)
+        self.assertAlmostEqual(e.readings[0]["lidar"]["origin"][2], 2.13)
+        self.assertAlmostEqual(e.readings[0]["tof"]["distance"]["front"], 0.5)
+        wall.x = 0.98
+        self.assertEqual(Engine(cfg).contact, ("lead", "wall"))
 
     def test_schema(self):
         d = demo().model_dump()

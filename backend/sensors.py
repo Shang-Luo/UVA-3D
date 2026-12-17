@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .model import AXES, HZ
+from .model import AIRFRAME, AXES, HZ
 
 az, el = np.meshgrid(
     np.arange(72) * np.pi / 36, np.deg2rad([-35, -22, -12, -5, 0, 8, 18, 30])
@@ -124,7 +124,7 @@ def sample(sim):
     for i, k, dirs, vec, out in rays:
         n = len(vec)
         if k == "lidar":
-            origins[cursor : cursor + n] += r[i, :, 2] * 0.26
+            origins[cursor : cursor + n] += r[i, :, 2] * AIRFRAME["lidarHeight"]
         cursor += n
     dist, faces = sim.world.cast(
         origins, np.concatenate([x[3] for x in rays]), owners, p, 60.0

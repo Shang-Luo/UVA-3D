@@ -31,23 +31,26 @@ export class Simulation {
   async start() {
     const raw = localStorage.getItem("aero-scene");
     try {
-      const scene: Scene = raw
+      let scene: Scene = raw
         ? JSON.parse(raw)
         : await fetch("/api/demo/canyon").then((r) => r.json());
       // Only upgrade a cached factory scene if the user has not edited it.
       if (
         raw &&
-        !localStorage.getItem("aero-layout-v2") &&
-        ["yard", "canyon"].includes(scene.terrain)
+        !localStorage.getItem("aero-layout-v3") &&
+        ["yard", "canyon", "grid"].includes(scene.terrain)
       ) {
         try {
           const endpoint = "/api/demo/" + scene.terrain;
-          const original = await fetch(endpoint + "?original=true").then((r) =>
+          const version = localStorage.getItem("aero-layout-v2")
+            ? "?layout=2"
+            : "?original=true";
+          const original = await fetch(endpoint + version).then((r) =>
             r.json(),
           );
           if (JSON.stringify(scene) === JSON.stringify(original)) {
-            const expanded: Scene = await fetch(endpoint).then((r) => r.json());
-            scene.obstacles = expanded.obstacles;
+            const updated = await fetch(endpoint);
+            if (updated.ok) scene = await updated.json();
           }
         } catch {
           // A saved scene remains usable if template lookup fails.
@@ -115,12 +118,16 @@ export class Simulation {
                 this.cfg.algorithm === "custom" ? "hover" : this.cfg.algorithm,
             }),
           );
-          localStorage.setItem("aero-layout-v2", "1");
+          localStorage.setItem("aero-layout-v3", "1");
         } catch {}
       }
       if (f.contact && !this.frame?.contact) {
         this.pause();
         this.log(f.contact.join(" 与 ") + " 碰撞", "warn");
+      }
+      if (f.blocked && !this.frame?.blocked) {
+        this.pause();
+        this.log("编队没有安全通路，请调整障碍物或航点", "warn");
       }
       if (f.finished && !this.frame?.finished) {
         this.pause();

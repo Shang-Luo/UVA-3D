@@ -4,17 +4,27 @@ import math
 
 import numpy as np
 
-# local x,y,z, radius, half-height. The four disks include propeller clearance.
+from .model import AIRFRAME
+
+# Metres in the same frame as the mesh. Keep 3 mm clearance around each rotor.
+MOTOR = AIRFRAME["motorOffset"]
+ROTOR = AIRFRAME["rotorRadius"] + 0.003
+SCALE = AIRFRAME["modelScale"]
+# local x,y,z, radius, half-height
 PARTS = np.array(
-    [(0, 0, 0, 0.38, 0.29)]
+    [(0, 0, -0.04 * SCALE, 0.46 * SCALE, 0.31 * SCALE)]
     + [
         (a * r, b * r, z, rad, h)
         for a in (-1, 1)
         for b in (-1, 1)
-        for r, z, rad, h in ((0.315, 0.01, 0.135, 0.09), (0.54, 0.095, 0.426, 0.105))
+        for r, z, rad, h in (
+            (0.315 * SCALE, 0.01 * SCALE, 0.135 * SCALE, 0.09 * SCALE),
+            (MOTOR, 0.10 * SCALE, ROTOR, 0.15 * SCALE),
+        )
     ]
 )
-REACH = 1.25
+# Conservative radius for all attitudes, including the height of each part.
+REACH = max(math.hypot(x, y, z) + math.hypot(r, h) for x, y, z, r, h in PARTS)
 
 
 def rotation(rpy):
@@ -178,7 +188,7 @@ class World:
             ux, uy, uz = px - x, py - y, pz - z
             b = ux * dx + uy * dy + 4 * uz * dz
             aa = a + 4 * dz * dz
-            det = b * b - aa * (ux * ux + uy * uy + 4 * uz * uz - 0.55**2)
+            det = b * b - aa * (ux * ux + uy * uy + 4 * uz * uz - (0.55 * SCALE) ** 2)
             t = (b - np.sqrt(np.maximum(0, det))) / aa
             ok = (owners != j) & (det >= 0) & (t > 0) & (t < dist)
             dist[ok] = t[ok]

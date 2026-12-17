@@ -1,9 +1,13 @@
 import * as T from "three";
 import { FramePacer, RateMeter } from "./performance";
+import { Line2 } from "three/examples/jsm/lines/Line2.js";
+import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { aircraft, ground, desert, obstacle } from "./models";
 import {
   MAP_HALF,
+  airframe as spec,
   type Scene,
   type Frame,
   type Mode,
@@ -111,6 +115,8 @@ export class World {
   tags: HTMLElement[] = [];
   routeTags: HTMLElement[] = [];
   route = new T.Group();
+  planned = new T.Group();
+  private planKey = "";
   corners = new T.Group();
   trails: T.Vector3[][] = [];
   trailObjects = new T.Group();
@@ -175,7 +181,22 @@ export class World {
     this.largeGrid.material.fog = false;
     this.boundary.renderOrder = 3;
     this.scene.add(this.largeGrid, this.boundary);
-    this.orbit = new OrbitControls(this.camera, renderer.domElement);
+    const canvas = renderer.domElement;
+    // Leave native right-click gestures alone, including the context menu
+    // that OrbitControls normally cancels. Suppress middle-button autoscroll.
+    canvas.addEventListener("contextmenu", (e) => e.stopImmediatePropagation());
+    canvas.addEventListener("pointerdown", (e) => {
+      if (e.button === 1) e.preventDefault();
+      if (e.button === 2) e.stopImmediatePropagation();
+    });
+    canvas.addEventListener("auxclick", (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
+    this.orbit = new OrbitControls(this.camera, canvas);
+    this.orbit.mouseButtons.MIDDLE = T.MOUSE.PAN;
+    this.orbit.mouseButtons.RIGHT = null;
+    this.marker.scale.setScalar(spec.modelScale);
+    this.drop.scale.x = this.drop.scale.z = spec.modelScale;
     this.orbit.enableDamping = true;
     this.orbit.dampingFactor = 0.12;
     this.orbit.maxPolarAngle = Math.PI * 0.493;
@@ -212,6 +233,7 @@ export class World {
       this.marker,
       this.drop,
       this.route,
+      this.planned,
       this.corners,
       this.trailObjects,
       this.cloud,
@@ -299,8 +321,12 @@ export class World {
   changeView(view: View) {
     this.view = view;
     const target = this.orbit.target;
-    target.set(0, 6.6, 0);
-    this.camera.position.set(0.15, 16.35, 28.5);
+    target.set(0, 3.7, 0);
+    this.camera.position.set(0.1, 9.6, 16.3);
+    if (this.cfg?.terrain === "slalom") {
+      target.set(0, 2, 0);
+      this.camera.position.set(0, 33, 12);
+    }
     if (view === "overview") {
       // The short screen axis always spans 48 degrees, including on portrait displays.
       target.set(0, 0, 0);
@@ -308,15 +334,15 @@ export class World {
     }
     if (view === "top") {
       target.set(0, 0, -2);
-      this.camera.position.set(0, 68, -1.995);
+      this.camera.position.set(0, 38, -1.995);
     }
     if (view === "front") {
       target.set(0, 4, 0);
-      this.camera.position.set(0, 7, 34);
+      this.camera.position.set(0, 6, 20);
     }
     if (view === "follow") {
       target.copy(this.vehicles[this.selected]?.position ?? new T.Vector3());
-      this.camera.position.copy(target).add(new T.Vector3(3, 3, 6));
+      this.camera.position.copy(target).add(new T.Vector3(1.8, 1.8, 3.6));
     }
     this.orbit.update();
     this.cameraMode(view);
@@ -327,7 +353,16 @@ export class World {
       this.cfg &&
       this.cfg.terrain === cfg.terrain &&
       JSON.stringify(this.cfg.obstacles) === JSON.stringify(cfg.obstacles);
+    const changeTerrain = this.cfg?.terrain !== cfg.terrain;
+    const enablePlanning =
+      this.cfg?.algorithm !== "avoid" && cfg.algorithm === "avoid";
     this.cfg = cfg;
+    if (changeTerrain) {
+      this.layers.paths = cfg.terrain === "slalom" || cfg.algorithm === "avoid";
+      this.changeView("orbit");
+    } else if (enablePlanning) {
+      this.layers.paths = true;
+    }
     const canyon = cfg.terrain === "canyon";
     this.tagLayer.replaceChildren();
     if (reuse) {
@@ -340,7 +375,7 @@ export class World {
         canyon ? 0xfdebd6 : 0xd9e6ed,
         canyon ? 0.013 : 0.008,
       );
-      this.plane = ground(canyon, this.layers.grid);
+      this.plane = ground(cfg.terrain, this.layers.grid);
       this.root.add(this.plane);
       if (canyon) {
         this.root.add(desert());
@@ -376,6 +411,8 @@ export class World {
     this.tags = cfg.drones.map((d, i) => {
       const el = document.createElement("button");
       el.textContent = d.id;
+      el.title = d.id;
+      el.dataset.short = d.id.slice(-2);
       el.className = "airTag";
       el.onclick = () => this.select(i);
       this.tagLayer.append(el);
@@ -406,7 +443,9 @@ export class World {
     if (cfg.waypoints.length) {
       const pts = [cfg.drones[0].start, ...cfg.waypoints].map(xyz);
       if (cfg.loop) pts.push(pts[1]);
-      this.route.add(line(pts, 0xfff6cf, true, false));
+      this.route.add(
+        line(pts, cfg.terrain === "slalom" ? 0xffb23b : 0xfff6cf, true, false),
+      );
     }
     this.selectObject(-1);
     this.dirty = true;
@@ -428,7 +467,7 @@ export class World {
     if (key === "grid" && this.plane) {
       this.root.remove(this.plane);
       clear(this.plane);
-      this.plane = ground(this.cfg.terrain === "canyon", value);
+      this.plane = ground(this.cfg.terrain, value);
       this.root.add(this.plane);
     }
     if (key === "shadows") this.sun.castShadow = value;
@@ -437,6 +476,28 @@ export class World {
   update(f: Frame) {
     this.frame = f;
     this.dirty = true;
+    const key = JSON.stringify(f.plan);
+    if (key !== this.planKey) {
+      this.planKey = key;
+      clear(this.planned);
+      if (f.plan.length > 1) {
+        // Draw the exact piecewise linear route at a stable screen width.
+        const path = new LineGeometry().setPositions(
+          f.plan.flatMap((p) => xyz(p).toArray()),
+        );
+        this.planned.add(
+          new Line2(
+            path,
+            new LineMaterial({ color: 0x00ffce, linewidth: 2.5 }),
+          ),
+        );
+        for (const p of f.plan.slice(1, -1)) {
+          const dot = ring(0.19, 0.085, 0, 0x00ffd0);
+          dot.position.copy(xyz(p));
+          this.planned.add(dot);
+        }
+      }
+    }
     f.drones.forEach((d, i) => {
       const m = this.vehicles[i];
       if (!m) return;
@@ -526,12 +587,13 @@ export class World {
       shadow.updateProjectionMatrix();
     }
     this.route.visible = this.mode === "route" || this.layers.paths;
+    this.planned.visible = this.route.visible;
     this.trailObjects.visible = this.layers.trails;
     this.corners.visible = this.mode === "map";
     this.cloud.visible = this.layers.cloud && !!this.frame?.detail?.points;
     this.marker.visible = this.drop.visible = this.mode !== "map";
     this.marker.position.copy(active.position);
-    this.marker.position.y -= 0.37;
+    this.marker.position.y -= 0.37 * spec.modelScale;
     this.drop.position.copy(this.marker.position);
     this.drop.scale.y = Math.max(0.01, this.marker.position.y - 0.025);
     const place = (el: HTMLElement, p: T.Vector3, visible: boolean) => {
@@ -540,17 +602,27 @@ export class World {
       el.style.left = (p.x + 1) * 50 + "%";
       el.style.top = (1 - p.y) * 50 + "%";
     };
+    this.tagLayer.classList.toggle(
+      "compact",
+      this.host.clientWidth < 540 && distance > 24,
+    );
     this.tags.forEach((el, i) => {
       el.className = "airTag" + (i === this.selected ? " chosen" : "");
       place(
         el,
-        this.vehicles[i].position.clone().addScaledVector(UP, 0.5),
-        this.layers.labels && this.mode !== "route",
+        this.vehicles[i].position
+          .clone()
+          .addScaledVector(UP, 0.5 * spec.modelScale),
+        this.layers.labels && this.mode === "sim",
       );
     });
-    this.routeTags.forEach((el, i) =>
-      place(el, xyz(this.cfg.waypoints[i]), this.route.visible),
-    );
+    this.routeTags.forEach((el, i) => {
+      const point = xyz(this.cfg.waypoints[i]);
+      const occupied =
+        this.mode !== "route" &&
+        this.vehicles.some((v) => v.position.distanceToSquared(point) < 0.81);
+      place(el, point, this.route.visible && this.mode !== "map" && !occupied);
+    });
     const compass = this.host.parentElement?.querySelector(
       ".compass",
     ) as HTMLElement;
@@ -575,6 +647,8 @@ export function portrait(canvas: HTMLCanvasElement) {
   renderer.setSize(560, 280, false);
   const camera = new T.OrthographicCamera(-1.84, 1.84, 0.92, -0.92, 0.01, 30);
   camera.position.set(3.4, 2.27, 5);
+  camera.zoom = 1 / spec.modelScale;
+  camera.updateProjectionMatrix();
   camera.lookAt(0, 0, 0);
   scene.add(new T.HemisphereLight(0xffffff, 0xc3dbf0, 2.1));
   const l = new T.DirectionalLight(0xffffff, 2.7);

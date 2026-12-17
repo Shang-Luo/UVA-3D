@@ -4,6 +4,7 @@ import numpy as np
 
 from .geometry import World, rotation
 from .model import HZ, Field, Identity, Model, Scene
+from .planner import plan_leg
 from .sensors import sample
 
 DT = 1 / HZ
@@ -41,7 +42,16 @@ class Engine:
         self.vision = None
         self.commands = None
         self.contact = self.world.collision(self.pos, self.pos, self.rot, self.rot)
+        self.plan = []
+        self.blocked = False
+        self.plan_target()
         sample(self)
+
+    def plan_target(self):
+        if self.cfg.algorithm == "avoid" and self.cfg.waypoints and not self.contact:
+            self.plan = plan_leg(self.world, self.pos, self.cfg.waypoints[self.target])
+            self.turn = 1
+            self.blocked = not self.plan
 
     def control(self, commands: dict[Identity, Command]):
         if not set(commands).issubset(self.world.ids):
@@ -61,22 +71,30 @@ class Engine:
             return self.commands
         if self.cfg.algorithm == "hover" or not self.cfg.waypoints or self.finished:
             return np.zeros_like(self.pos)
-        errors = (
-            self.cfg.waypoints[self.target] - self.pos + self.starts - self.starts[0]
-        )
-        if (np.linalg.norm(errors, axis=1) < 0.24).all():
+        avoiding = self.cfg.algorithm == "avoid"
+        goal = self.plan[self.turn] if avoiding else self.cfg.waypoints[self.target]
+        errors = goal - self.pos + self.starts - self.starts[0]
+        if (np.linalg.norm(errors, axis=1) < (0.12 if avoiding else 0.24)).all():
+            if avoiding and self.turn + 1 < len(self.plan):
+                self.turn += 1
+                return np.zeros_like(self.pos)
             self.target += 1
             if self.target == len(self.cfg.waypoints):
                 if not self.cfg.loop:
                     self.finished = True
                     return np.zeros_like(self.pos)
                 self.target = 0
-        return limited(errors * 1.35, self.cfg.cruise)
+            self.plan_target()
+        # Limit the approach speed so turns stay inside the planned clearance.
+        cruise = min(3.0, self.cfg.cruise) if avoiding else self.cfg.cruise
+        return limited(errors * 1.35, cruise)
 
     def advance(self):
-        if self.contact:
+        if self.contact or self.blocked or self.finished:
             return False
         desired = self.guidance()
+        if self.blocked:
+            return False
         # Velocity-controlled point dynamics with acceleration and attitude limits.
         acc = limited((desired - self.vel) * 4.0, 5.5)
         vel = self.vel + acc * DT
@@ -147,6 +165,8 @@ class Engine:
             target=self.target,
             contact=self.contact,
             finished=self.finished,
+            blocked=self.blocked,
+            plan=self.plan,
             needControl=ask,
             vision=self.vision,
         )

@@ -1,3 +1,8 @@
+import dimensions from "../backend/dimensions.json" with { type: "json" };
+
+export const airframe = dimensions.aircraft;
+export const droneWidth = 2 * (airframe.motorOffset + airframe.rotorRadius);
+export const obstacleSizes = dimensions.obstacles;
 export const MAP_HALF = 200;
 export type V = [number, number, number];
 export interface Sensor {
@@ -24,14 +29,14 @@ export type Obstacle = {
   h: number;
 };
 export type Scene = {
-  terrain: "canyon" | "grid" | "yard";
+  terrain: keyof typeof terrains;
   obstacles: Obstacle[];
   drones: Drone[];
   waypoints: V[];
   vision: Sensor;
   cruise: number;
   loop: boolean;
-  algorithm: "formation" | "custom" | "hover";
+  algorithm: "formation" | "avoid" | "custom" | "hover";
 };
 export type DroneState = {
   id: string;
@@ -51,6 +56,8 @@ export type Frame = {
   target: number;
   needControl: boolean;
   finished: boolean;
+  blocked: boolean;
+  plan: V[];
   vision: any;
   detail?: any;
 };
@@ -60,6 +67,7 @@ export const terrains = {
   canyon: "峡谷试验场",
   grid: "空白网格",
   yard: "物流园区",
+  slalom: "错列墙避障",
 };
 export const kinds = {
   box: "长方体",

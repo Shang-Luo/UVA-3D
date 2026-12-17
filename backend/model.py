@@ -1,10 +1,16 @@
 """Scene definition. World coordinates are east, north, up in metres."""
 
-from math import atan2
+import json
+from math import atan2, pi
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+DIMENSIONS = json.loads(Path(__file__).with_name("dimensions.json").read_text())
+AIRFRAME = DIMENSIONS["aircraft"]
+SIZES = DIMENSIONS["obstacles"]
+Terrain = Literal["canyon", "yard", "grid", "slalom"]
 HZ = 200
 RATES = dict(
     tof=20,
@@ -102,14 +108,14 @@ class Obstacle(Model):
 
 
 class Scene(Model):
-    terrain: Literal["canyon", "yard", "grid"] = "canyon"
+    terrain: Terrain = "canyon"
     drones: list[Aircraft] = Field(min_length=1, max_length=24)
     obstacles: list[Obstacle] = Field(max_length=100)
     waypoints: list[Position] = Field(max_length=60)
     vision: Sensor = Field(default_factory=lambda: Sensor(enabled=False, hz=30))
     cruise: float = Field(default=2.5, ge=0.1, le=10)
     loop: bool = True
-    algorithm: Literal["formation", "hover", "custom"] = "formation"
+    algorithm: Literal["formation", "avoid", "hover", "custom"] = "formation"
 
     @model_validator(mode="after")
     def distinct(self):
@@ -119,7 +125,9 @@ class Scene(Model):
         return self
 
 
-def demo(terrain="canyon", *, original=False):
+def demo(terrain="canyon", *, original=False, previous=False):
+    # The first two factory layouts are only used for matching old browser saves.
+    legacy = original or previous
     poses = [
         (-0.25, -4.5, 4.8),
         (-5.1, -1.3, 5.2),
@@ -128,6 +136,17 @@ def demo(terrain="canyon", *, original=False):
         (0.45, 8, 7.3),
         (7.7, 6.3, 6.2),
     ]
+    if not legacy:
+        poses = [
+            (0, -2.8, 3.2),
+            (-2.9, -1, 3.45),
+            (2.9, -1, 3.35),
+            (-4.4, 3.4, 3.8),
+            (0, 4.9, 4.4),
+            (4.4, 3.4, 3.8),
+        ]
+        if terrain == "grid":
+            poses = [(x, y, 4.8) for x, y, _ in poses]
     drones = [
         Aircraft(
             id=f"UAV-{i + 1:02}", start=p, battery=b, yaw=atan2(1, 0.42 - 0.08 * p[0])
@@ -150,6 +169,33 @@ def demo(terrain="canyon", *, original=False):
             )
         )
 
+    if terrain == "slalom":
+        # A single goal, no scripted turns. Two gates open on opposite sides.
+        formation = [(0, -8, 2.5), (-1.8, -9.6, 2.5), (1.8, -9.6, 2.5)]
+        add("box", -4, -3, 10, 1, 4)
+        add("box", 4, 4.5, 10, 1, 4)
+        for side in (-1, 1):
+            add("box", 9.3 * side, 0, 0.6, 24, 4)
+        return Scene(
+            terrain=terrain,
+            drones=[
+                Aircraft(id=f"UAV-{i:02}", start=p, yaw=pi / 2)
+                for i, p in enumerate(formation, 1)
+            ],
+            obstacles=obstacles,
+            waypoints=[(0, 10, 2.5)],
+            cruise=2.8,
+            loop=False,
+            algorithm="avoid",
+        )
+
+    def container(x, y, level=0, crosswise=False):
+        size = SIZES["container"]
+        w, d, h = size["w"], size["d"], size["h"]
+        if crosswise:
+            w, d = d, w
+        add("container", x, y, w, d, h, level * h)
+
     if terrain == "canyon":
         for x, y, r, h in [
             (-17, 3, 4.2, 6),
@@ -166,7 +212,17 @@ def demo(terrain="canyon", *, original=False):
             (-20, -18, 6, 8),
             (22, -16, 7, 7),
         ]:
+            if not legacy:
+                x, y, r, h = x * 0.85, y * 0.85, r * 0.61, h * 0.72
             add("rock", x, y, r * 2, r * 2, h)
+        if not legacy:
+            container(-8, 0, crosswise=True)
+            container(8, 0, crosswise=True)
+            container(-4.6, 20)
+            container(-4.6, 20, 1)
+            container(4.8, 20)
+            container(9, 10, crosswise=True)
+    if legacy and terrain == "canyon":
         for x, y, w, d, z in [
             (-10, 0, 3, 5, 0),
             (10.5, 1, 3, 5, 0),
@@ -176,15 +232,21 @@ def demo(terrain="canyon", *, original=False):
             (11.7, 12, 2.6, 5, 0),
         ]:
             add("container", x, y, w, d, 2.5, z)
-    if terrain == "yard":
+    if terrain == "yard" and not legacy:
+        for x in (-10.5, 10.5):
+            for y in (-8, -3, 2, 7, 12, 17):
+                container(x, y)
+                container(x, y, 1)
+        for x in (-5, 0, 5):
+            add("column", x, 21, **SIZES["column"])
+    if terrain == "yard" and legacy:
         for x in (-15, 15):
             for y in (-10, -4, 2, 8, 14, 20):
                 add("container", x, y, 6, 2.5, 2.5)
                 add("container", x, y, 6, 2.5, 2.5, 2.5)
         for x in (-6, 0, 6):
             add("column", x, 25, 3, 3, 8)
-    if not original:
-        # Open the launch area without changing vehicle sizes or sensor ranges.
+    if previous and not original:
         for obj in obstacles:
             obj.x *= 1.6
             obj.y *= 1.6
@@ -192,6 +254,7 @@ def demo(terrain="canyon", *, original=False):
                 obj.w *= 1.35
                 obj.d = obj.w
                 obj.h *= 1.28
+    if not original:
         if terrain == "canyon":
             # Leave broad corridors between the outcrops for cross-map flights.
             for x, y, r, h in [
@@ -227,15 +290,25 @@ def demo(terrain="canyon", *, original=False):
                 (-161, -14, 18, 25),
                 (-105, 12, 11, 16),
             ]:
+                if not legacy:
+                    r, h = round(r * 0.43, 2), round(h * 0.6, 2)
                 add("rock", x, y, r * 2, r * 2, h)
         elif terrain == "yard":
             for x in (-144, -80, 80, 144):
                 for y in (-128, -56, 56, 128):
-                    add("box", x, y, 32, 22, 12)
-                    add("column", x + 22, y + 6, 7, 7, 15)
+                    if legacy:
+                        add("box", x, y, 32, 22, 12)
+                        add("column", x + 22, y + 6, 7, 7, 15)
+                    else:
+                        add("box", x, y, 16, 10, 6)
+                        add("column", x + 12, y + 4, 2.4, 2.4, 8)
     return Scene(
         terrain=terrain,
         drones=drones,
         obstacles=obstacles,
-        waypoints=[(0, 6, 6), (1.5, 12, 8), (1, 1, 7), poses[0]],
+        waypoints=(
+            [(0, 6, 6), (1.5, 12, 8), (1, 1, 7), poses[0]]
+            if legacy
+            else [(0, 3, 4), (1, 7, 5), (0.6, 0.5, 4.5), poses[0]]
+        ),
     )

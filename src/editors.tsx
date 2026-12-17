@@ -10,6 +10,7 @@ import {
   Plus,
   FileCode2,
   Waypoints,
+  Route,
   Plane,
   Upload,
   Download,
@@ -19,7 +20,15 @@ import {
   Undo2,
 } from "lucide-react";
 import { Modal, Num, Position, Switch } from "./ui";
-import { kinds, type Scene, type Kind, type Obstacle, type V } from "./types";
+import {
+  kinds,
+  droneWidth,
+  obstacleSizes as sizes,
+  type Scene,
+  type Kind,
+  type Obstacle,
+  type V,
+} from "./types";
 import type { Simulation } from "./client";
 const icons = {
   box: Box,
@@ -47,8 +56,10 @@ export function MapList({
         <div className="toolgrid">
           {(Object.keys(kinds) as Kind[]).map((k) => {
             const Icon = icons[k];
+            const { w, d, h } = sizes[k];
             return (
               <button
+                title={w + " × " + d + " × " + h + " m"}
                 className={tool === k ? "picked" : ""}
                 onClick={() => pick(tool === k ? null : k)}
                 key={k}
@@ -59,6 +70,7 @@ export function MapList({
             );
           })}
         </div>
+        <p>含桨机宽 {droneWidth.toFixed(2)} m · 近景网格 2 m</p>
         <p>
           {tool
             ? "点击空地放置" + kinds[tool]
@@ -126,15 +138,23 @@ export function MapDetails({
           .map((k) => (
             <Num
               key={k}
+              step={0.01}
               label={{ w: round ? "直径" : "宽度", h: "高度", d: "深度" }[k]}
               min={0.1}
               max={80}
               n={o[k]}
-              set={(v) => set({ ...o, [k]: v })}
+              set={(v) =>
+                set(
+                  round && k === "w" ? { ...o, w: v, d: v } : { ...o, [k]: v },
+                )
+              }
             />
           ))}
       </div>
-      <p>应用更改会重置飞行时间。岩柱采用圆柱碰撞体。</p>
+      <p>
+        {round ? "直径" : "宽度"}约为含桨机宽的 {(o.w / droneWidth).toFixed(1)}{" "}
+        倍。应用更改会重置飞行时间。
+      </p>
       <div className="actions">
         <button className="danger" onClick={remove}>
           <Trash2 />
@@ -247,7 +267,7 @@ export function RouteDetails({
           </div>
         </>
       )}
-      <h4>编队巡航</h4>
+      <h4>{s.algorithm === "avoid" ? "编队避障" : "编队巡航"}</h4>
       <Num
         label="巡航速度"
         n={s.cruise}
@@ -264,10 +284,21 @@ export function RouteDetails({
           toggle={() => set({ ...s, loop: !s.loop })}
         />
       </div>
-      <p>坐标为东、北、上方向的米数。应用后将使用编队巡航算法并重置仿真。</p>
+      <p>
+        坐标为东、北、上方向的米数。应用后将使用
+        {s.algorithm === "avoid" ? "编队避障" : "编队巡航"}并重置仿真。
+      </p>
       <button
         className="primary block"
-        onClick={() => save({ ...s, algorithm: "formation" }, i)}
+        onClick={() =>
+          save(
+            {
+              ...s,
+              algorithm: s.algorithm === "avoid" ? "avoid" : "formation",
+            },
+            i,
+          )
+        }
       >
         <Check />
         应用航线
@@ -292,8 +323,8 @@ export function Algorithms({
   return (
     <Modal title="算法管理" close={close}>
       <div className="body">
-        {(["formation", "hover", "custom"] as const).map((k, i) => {
-          const Icon = [Waypoints, Plane, FileCode2][i];
+        {(["formation", "avoid", "hover", "custom"] as const).map((k, i) => {
+          const Icon = [Waypoints, Route, Plane, FileCode2][i];
           return (
             <button
               key={k}
@@ -303,14 +334,18 @@ export function Algorithms({
               <Icon />
               <span>
                 {
-                  ["编队巡航", "定点悬停", file?.name || "自定义 Python 算法"][
-                    i
-                  ]
+                  [
+                    "编队巡航",
+                    "编队避障",
+                    "定点悬停",
+                    file?.name || "自定义 Python 算法",
+                  ][i]
                 }
                 <small>
                   {
                     [
-                      "按任务航点飞行，保持机间相对位置",
+                      "保持队形直飞航点，不主动避障",
+                      "按静态地图规划整队绕行路线，限速 3 m/s",
                       "速度指令归零，保持悬停",
                       "调用 step(state)，每秒更新 10 次",
                     ][i]

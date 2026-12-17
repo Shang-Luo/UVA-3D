@@ -55,6 +55,7 @@ import {
 import { World, portrait } from "./world";
 import {
   MAP_HALF,
+  obstacleSizes,
   clock,
   names,
   terrains,
@@ -182,7 +183,8 @@ function Controls({
   menu: string;
   toggle: (k: string) => void;
 }) {
-  const blocked = !!frame.contact || frame.finished || !client.ready;
+  const blocked =
+    !!frame.contact || frame.blocked || frame.finished || !client.ready;
   return (
     <div className="control hud">
       <button title="重置仿真" onClick={reset}>
@@ -385,9 +387,11 @@ function App() {
   const algo =
     cfg?.algorithm === "formation"
       ? "编队巡航"
-      : cfg?.algorithm === "hover"
-        ? "定点悬停"
-        : (client.file?.name ?? "Python");
+      : cfg?.algorithm === "avoid"
+        ? "编队避障"
+        : cfg?.algorithm === "hover"
+          ? "定点悬停"
+          : (client.file?.name ?? "Python");
   function log(text: string, kind = "info") {
     setEvents((prev) => [
       ...prev.slice(-149),
@@ -413,7 +417,8 @@ function App() {
     pick(null);
   }
   function run() {
-    if (!client.ready || frame?.contact || frame?.finished) return;
+    if (!client.ready || frame?.contact || frame?.blocked || frame?.finished)
+      return;
     if (client.playing) {
       client.pause();
       log("仿真已暂停", "warn");
@@ -569,9 +574,7 @@ function App() {
             x: p[0],
             y: p[1],
             z: 0,
-            w: tool === "container" ? 5 : 2,
-            d: 2,
-            h: 2.5,
+            ...obstacleSizes[tool],
             id: "OBJ-" + q,
           },
         ];
@@ -657,13 +660,15 @@ function App() {
     ? "连接中"
     : frame?.contact
       ? "发生碰撞"
-      : frame?.finished
-        ? "任务完成"
-        : !client.playing
-          ? frame?.time
-            ? "已暂停"
-            : "就绪"
-          : "运行中";
+      : frame?.blocked
+        ? "无安全通路"
+        : frame?.finished
+          ? "任务完成"
+          : !client.playing
+            ? frame?.time
+              ? "已暂停"
+              : "就绪"
+            : "运行中";
   return (
     <div
       className={"app " + (full ? "full " : "") + (side ? "show-" + side : "")}
@@ -934,6 +939,42 @@ function App() {
                   <button onClick={() => go("sim")}>完成</button>
                 </div>
               )}
+              {cfg.terrain === "slalom" &&
+                mode === "sim" &&
+                (cfg.algorithm === "avoid" ||
+                  cfg.algorithm === "formation") && (
+                  <div className="trial hud" role="group" aria-label="避障对照">
+                    <button
+                      aria-pressed={cfg.algorithm === "avoid"}
+                      onClick={() =>
+                        apply(
+                          { ...cfg, algorithm: "avoid" },
+                          "已重置 · 编队避障",
+                        )
+                      }
+                    >
+                      <i />
+                      编队避障
+                    </button>
+                    <button
+                      aria-pressed={cfg.algorithm === "formation"}
+                      onClick={() =>
+                        apply(
+                          { ...cfg, algorithm: "formation" },
+                          "已重置 · 直飞对照",
+                        )
+                      }
+                    >
+                      <i />
+                      直飞对照
+                    </button>
+                  </div>
+                )}
+              {frame.blocked && mode === "sim" && (
+                <div className="warning">
+                  <AlertTriangle /> 无安全通路，请调整障碍物或航点
+                </div>
+              )}
               {frame.contact && (
                 <div className="warning">
                   <AlertTriangle />
@@ -1142,7 +1183,7 @@ function App() {
         </span>
         <span>
           <Move />
-          右键平移
+          中键平移
         </span>
         <span>
           <Orbit />
@@ -1206,6 +1247,12 @@ function App() {
           {modal === "terrain" && (
             <Modal title="切换场景" close={close}>
               <div className="body">
+                {chooseTerrain === "slalom" && (
+                  <p>
+                    三架无人机保持队形，前往 18
+                    米外的唯一航点。青色线为规划路线，橙色虚线为直飞路线。切换对照模式后，按播放观察结果。
+                  </p>
+                )}
                 <p>
                   加载「{terrains[chooseTerrain]}
                   」默认配置将替换当前地图、集群和任务。可先在设置中导出场景。
@@ -1222,6 +1269,10 @@ function App() {
                       (r) => r.json(),
                     );
                     setIndex(0);
+                    if (chooseTerrain === "slalom") {
+                      go("sim");
+                      w.setLayer("paths", true);
+                    }
                     apply(s, "已加载" + terrains[chooseTerrain], 0);
                     viewChange("orbit");
                   }}

@@ -7,6 +7,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 PATTERNS = (
     "README.md",
+    "LICENSE",
+    "backend/dimensions.json",
     "requirements.txt",
     "index.html",
     "package*.json",
