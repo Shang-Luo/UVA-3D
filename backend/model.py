@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 DIMENSIONS = json.loads(Path(__file__).with_name("dimensions.json").read_text())
 AIRFRAME = DIMENSIONS["aircraft"]
 SIZES = DIMENSIONS["obstacles"]
-Terrain = Literal["canyon", "yard", "grid", "slalom"]
+Terrain = Literal["canyon", "yard", "grid", "slalom", "beacon"]
 HZ = 200
 RATES = dict(
     tof=20,
@@ -107,21 +107,43 @@ class Obstacle(Model):
         return self.kind in ("column", "rock")
 
 
+class Waypoint(Model):
+    kind: Literal["transit", "land"]
+    position: tuple[Coordinate, Coordinate, Annotated[float, Field(ge=0, le=60)]]
+    radius: float = Field(ge=0.1, le=20)
+
+    @model_validator(mode="after")
+    def validate_height(self):
+        if self.kind == "land" and self.position[2] != 0:
+            raise ValueError("降落点必须位于地面")
+        if self.kind == "transit" and self.position[2] < 0.4:
+            raise ValueError("中途点高度至少为 0.4 米")
+        return self
+
+
 class Scene(Model):
     terrain: Terrain = "canyon"
     drones: list[Aircraft] = Field(min_length=1, max_length=24)
     obstacles: list[Obstacle] = Field(max_length=100)
-    waypoints: list[Position] = Field(max_length=60)
+    waypoints: list[Position | Waypoint] = Field(max_length=60)
     vision: Sensor = Field(default_factory=lambda: Sensor(enabled=False, hz=30))
     cruise: float = Field(default=2.5, ge=0.1, le=10)
     loop: bool = True
-    algorithm: Literal["formation", "avoid", "hover", "custom"] = "formation"
+    algorithm: Literal["formation", "avoid", "hover", "custom", "beacon"] = "formation"
 
     @model_validator(mode="after")
     def distinct(self):
         ids = [o.id for o in self.obstacles + self.drones]
         if len(set(ids)) != len(ids):
             raise ValueError("编号重复")
+        if self.algorithm == "beacon":
+            if len(self.drones) != 1:
+                raise ValueError("信标导航只支持单架无人机")
+            lidar = self.drones[0].sensors["lidar"]
+            if not lidar.enabled or lidar.hz < 5:
+                raise ValueError("信标导航需要启用至少 5 Hz 的激光雷达")
+        elif any(isinstance(w, Waypoint) for w in self.waypoints):
+            raise ValueError("带类型和半径的航点需要单机信标导航")
         return self
 
 
@@ -167,6 +189,25 @@ def demo(terrain="canyon", *, original=False, previous=False):
                 d=d,
                 h=h,
             )
+        )
+
+    if terrain == "beacon":
+        # No detour waypoints. The second wall is initially occluded.
+        add("box", -3.5, -4.5, 9, 0.8, 4)
+        add("box", 3.5, 1, 9, 0.8, 4)
+        add("column", 1, 7, 1.6, 1.6, 4)
+        return Scene(
+            terrain=terrain,
+            drones=[Aircraft(id="UAV-01", start=(0, -9, 2.5), yaw=pi / 2)],
+            obstacles=obstacles,
+            waypoints=[
+                Waypoint(kind="transit", position=(0, 4, 2.5), radius=0.45),
+                Waypoint(kind="land", position=(-3, 6, 0), radius=1.2),
+                Waypoint(kind="land", position=(5, 8, 0), radius=1.2),
+            ],
+            cruise=2,
+            loop=False,
+            algorithm="beacon",
         )
 
     if terrain == "slalom":

@@ -184,14 +184,16 @@ export function Position({
   v,
   set,
   min = 0.4,
+  ground = false,
 }: {
   v: V;
   set: (value: V) => void;
   min?: number;
+  ground?: boolean;
 }) {
   return (
     <div className="fields">
-      {v.map((n, i) => (
+      {v.slice(0, ground ? 2 : 3).map((n, i) => (
         <Num
           key={i}
           label={"XYZ"[i]}
@@ -224,6 +226,8 @@ export function SensorEditor({
       vision: cfg.vision,
     }),
     [all, setAll] = useState(false);
+  const missingLidar =
+    cfg.algorithm === "beacon" && (!s.lidar.enabled || s.lidar.hz < 5);
   const change = (k: string, v: Partial<Sensor>) =>
     set((prev) => ({ ...prev, [k]: { ...prev[k], ...v } }));
   return (
@@ -298,15 +302,22 @@ export function SensorEditor({
         })}
       </div>
       <footer>
-        <label className="row">
-          <input
-            type="checkbox"
-            checked={all}
-            onChange={(e) => setAll(e.target.checked)}
-          />
-          同步至全部无人机
-        </label>
+        {cfg.algorithm === "beacon" ? (
+          <span className={missingLidar ? "red" : ""}>
+            单机信标导航需启用至少 5 Hz 的激光雷达
+          </span>
+        ) : (
+          <label className="row">
+            <input
+              type="checkbox"
+              checked={all}
+              onChange={(e) => setAll(e.target.checked)}
+            />
+            同步至全部无人机
+          </label>
+        )}
         <button
+          disabled={missingLidar}
           className="primary"
           onClick={() => {
             const { vision, ...sensors } = s;

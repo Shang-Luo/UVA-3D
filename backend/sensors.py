@@ -10,6 +10,15 @@ az, el = np.meshgrid(
 BEAMS = np.stack(
     [np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)], -1
 ).reshape(-1, 3)
+# The virtual LiDAR ignores its own airframe, as for the other rays. Add
+# polar returns to see a small object directly beneath the landing gear or
+# above the rotors. The same beam pattern is used with every controller.
+phi = np.arange(8) * np.pi / 4
+polar = np.stack(
+    [np.cos(phi), np.sin(phi), np.full_like(phi, np.tan(np.deg2rad(70)))], -1
+)
+polar /= np.linalg.norm(polar, axis=1, keepdims=True)
+BEAMS = np.vstack([BEAMS, polar, -polar, [0, 0, 1], [0, 0, -1]])
 WIDTH, HEIGHT = 32, 24
 
 

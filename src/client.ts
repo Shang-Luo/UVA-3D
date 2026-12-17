@@ -1,4 +1,4 @@
-import type { Scene, Frame } from "./types";
+import { phases, type Scene, type Frame } from "./types";
 
 export class Simulation {
   ws?: WebSocket;
@@ -87,7 +87,9 @@ export class Simulation {
       this.timer = window.setTimeout(() => this.connect(), 1500);
     };
     socket.onmessage = (e) => {
-      const f = JSON.parse(e.data);
+      const f: Frame & { error?: string; loaded?: boolean } = JSON.parse(
+        e.data,
+      );
       this.busy = false;
       if (f.error) {
         this.pause();
@@ -127,7 +129,13 @@ export class Simulation {
       }
       if (f.blocked && !this.frame?.blocked) {
         this.pause();
-        this.log("编队没有安全通路，请调整障碍物或航点", "warn");
+        this.log("没有安全通路，请调整障碍物或航点", "warn");
+      }
+      if (f.beacon && f.beacon.phase !== this.frame?.beacon?.phase) {
+        this.log(
+          "信标 " + (f.target + 1) + " · " + phases[f.beacon.phase],
+          f.beacon.phase === "landed" ? "success" : "info",
+        );
       }
       if (f.finished && !this.frame?.finished) {
         this.pause();

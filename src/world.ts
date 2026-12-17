@@ -1,4 +1,5 @@
 import * as T from "three";
+import { PointMap } from "./pointmap";
 import { CameraKeys } from "./navigation";
 import { FramePacer, RateMeter } from "./performance";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
@@ -8,6 +9,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { aircraft, ground, desert, obstacle } from "./models";
 import {
   MAP_HALF,
+  waypoint,
   airframe as spec,
   type Scene,
   type Frame,
@@ -122,6 +124,10 @@ export class World {
   corners = new T.Group();
   trails: T.Vector3[][] = [];
   trailObjects = new T.Group();
+  mapView = false;
+  pointMap = new PointMap();
+  private beaconRing = ring(1, 0.07, 0, 0xffc13e);
+  private night = new T.Color(0x071422);
   cloud = new T.Points(
     new T.BufferGeometry(),
     new T.PointsMaterial({ size: 0.095, color: 0x00ffe0, depthTest: false }),
@@ -246,6 +252,8 @@ export class World {
       this.corners,
       this.trailObjects,
       this.cloud,
+      this.pointMap.mesh,
+      this.beaconRing,
     );
     this.drop.add(
       line([new T.Vector3(), new T.Vector3(0, -1, 0)], 0x04c99d, true),
@@ -333,7 +341,7 @@ export class World {
     const target = this.orbit.target;
     target.set(0, 3.7, 0);
     this.camera.position.set(0.1, 9.6, 16.3);
-    if (this.cfg?.terrain === "slalom") {
+    if (this.cfg?.terrain === "slalom" || this.cfg?.terrain === "beacon") {
       target.set(0, 2, 0);
       this.camera.position.set(0, 33, 12);
     }
@@ -365,10 +373,16 @@ export class World {
       JSON.stringify(this.cfg.obstacles) === JSON.stringify(cfg.obstacles);
     const changeTerrain = this.cfg?.terrain !== cfg.terrain;
     const enablePlanning =
-      this.cfg?.algorithm !== "avoid" && cfg.algorithm === "avoid";
+      this.cfg?.algorithm !== cfg.algorithm &&
+      (cfg.algorithm === "avoid" || cfg.algorithm === "beacon");
+    this.pointMap.reset(cfg.drones[0].start);
+    if (changeTerrain || cfg.algorithm !== "beacon") this.mapView = false;
     this.cfg = cfg;
     if (changeTerrain) {
-      this.layers.paths = cfg.terrain === "slalom" || cfg.algorithm === "avoid";
+      this.layers.paths =
+        cfg.terrain === "slalom" ||
+        cfg.algorithm === "avoid" ||
+        cfg.algorithm === "beacon";
       this.changeView("orbit");
     } else if (enablePlanning) {
       this.layers.paths = true;
@@ -435,23 +449,46 @@ export class World {
     this.clock = -1;
     clear(this.trailObjects);
     clear(this.route);
-    cfg.waypoints.forEach((w, i) => {
+    cfg.waypoints.forEach((entry, i) => {
+      const { position: w, kind, radius } = waypoint(entry);
+      const landing = kind === "land";
       const p = xyz(w);
       const el = document.createElement("button");
       this.tagLayer.append(el);
       el.className = "routeTag";
-      el.textContent = String(i + 1).padStart(2, "0");
+      el.textContent = (landing ? "↓ " : "") + String(i + 1).padStart(2, "0");
+      if (landing) el.classList.add("landing");
+      if (cfg.algorithm === "beacon")
+        el.title = (landing ? "降落点" : "中途点") + " · 半径 " + radius + " m";
       el.onclick = () => this.edit(i);
       this.routeTags.push(el);
       this.route.add(
         line([p, new T.Vector3(w[0], 0.01, -w[1])], 0xffffff, true),
       );
-      const circle = ring(0.45, 0.08, 0.03, 0xffb436);
-      circle.position.set(w[0], 0.03, -w[1]);
+      const size = cfg.algorithm === "beacon" ? radius : 0.45;
+      const circle = ring(
+        size,
+        Math.min(size * 0.3, 0.09),
+        0.03,
+        landing ? 0x33fdd0 : 0xffb436,
+      );
+      circle.position.set(
+        w[0],
+        (cfg.algorithm === "beacon" ? w[2] : 0) + 0.03,
+        -w[1],
+      );
+      if (landing) {
+        const fill = ring(size, size, 0.03, 0x33fdd0, 0.2);
+        fill.position.copy(circle.position);
+        this.route.add(fill);
+      }
       this.route.add(circle);
     });
-    if (cfg.waypoints.length) {
-      const pts = [cfg.drones[0].start, ...cfg.waypoints].map(xyz);
+    if (cfg.waypoints.length && cfg.algorithm !== "beacon") {
+      const pts = [
+        cfg.drones[0].start,
+        ...cfg.waypoints.map((w) => waypoint(w).position),
+      ].map(xyz);
       if (cfg.loop) pts.push(pts[1]);
       this.route.add(
         line(pts, cfg.terrain === "slalom" ? 0xffb23b : 0xfff6cf, true, false),
@@ -485,6 +522,14 @@ export class World {
   }
   update(f: Frame) {
     this.frame = f;
+    if (f.beacon) {
+      this.pointMap.append(f.beacon.points, f.beacon.count);
+      this.beaconRing.position
+        .copy(xyz(f.drones[0].position))
+        .add(xyz(f.beacon.relative));
+      this.beaconRing.position.y += 0.035;
+      this.beaconRing.scale.setScalar(f.beacon.radius);
+    }
     this.dirty = true;
     const key = JSON.stringify(f.plan);
     if (key !== this.planKey) {
@@ -525,7 +570,8 @@ export class World {
       this.trails.forEach((pts, i) => {
         if (!f.time) pts.length = 0;
         pts.push(this.vehicles[i].position.clone());
-        if (pts.length > 240) pts.shift();
+        if (pts.length > (this.cfg.algorithm === "beacon" ? 1200 : 240))
+          pts.shift();
       });
     }
     this.cloudChanged = true;
@@ -596,11 +642,15 @@ export class World {
       });
       shadow.updateProjectionMatrix();
     }
-    this.route.visible = this.mode === "route" || this.layers.paths;
-    this.planned.visible = this.route.visible;
+    const mapping = this.mapView && !!this.frame?.beacon && this.mode === "sim";
+    this.beaconRing.visible = this.pointMap.mesh.visible = mapping;
+    this.route.visible =
+      !mapping && (this.mode === "route" || this.layers.paths);
+    this.planned.visible = this.mode === "route" || this.layers.paths;
     this.trailObjects.visible = this.layers.trails;
     this.corners.visible = this.mode === "map";
-    this.cloud.visible = this.layers.cloud && !!this.frame?.detail?.points;
+    this.cloud.visible =
+      !mapping && this.layers.cloud && !!this.frame?.detail?.points;
     this.marker.visible = this.drop.visible = this.mode !== "map";
     this.marker.position.copy(active.position);
     this.marker.position.y -= 0.37 * spec.modelScale;
@@ -627,7 +677,7 @@ export class World {
       );
     });
     this.routeTags.forEach((el, i) => {
-      const point = xyz(this.cfg.waypoints[i]);
+      const point = xyz(waypoint(this.cfg.waypoints[i]).position);
       const occupied =
         this.mode !== "route" &&
         this.vehicles.some((v) => v.position.distanceToSquared(point) < 0.81);
@@ -639,7 +689,24 @@ export class World {
     if (compass)
       compass.style.transform =
         "rotate(" + (this.orbit.getAzimuthalAngle() * 180) / Math.PI + "deg)";
+    // Hide all ground truth, including terrain, sky, and future waypoints.
+    const background = this.scene.background;
+    const hidden = mapping
+      ? this.root.children.filter(
+          (o) => o.visible && !this.vehicles.includes(o as T.Group),
+        )
+      : [];
+    if (mapping) {
+      for (const obj of hidden) obj.visible = false;
+      this.scene.background = this.night;
+      this.scene.fog = null;
+    }
     this.renderer.render(this.scene, this.camera);
+    if (mapping) {
+      for (const obj of hidden) obj.visible = true;
+      this.scene.background = background;
+      this.scene.fog = fog;
+    }
   }
   dispose() {
     cancelAnimationFrame(this.raf);

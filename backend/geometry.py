@@ -23,6 +23,7 @@ PARTS = np.array(
         )
     ]
 )
+REST_HEIGHT = float(max(PARTS[:, 4] - PARTS[:, 2]))
 # Conservative radius for all attitudes, including the height of each part.
 REACH = max(math.hypot(x, y, z) + math.hypot(r, h) for x, y, z, r, h in PARTS)
 

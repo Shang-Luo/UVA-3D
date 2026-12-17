@@ -621,7 +621,7 @@ export function ground(terrain: Scene["terrain"], grid: boolean) {
     rng = random(121);
   ctx.fillStyle = canyon
     ? "#e9b883"
-    : terrain === "slalom"
+    : terrain === "slalom" || terrain === "beacon"
       ? "#526371"
       : "#89949a";
   ctx.fillRect(0, 0, 1024, 1024);

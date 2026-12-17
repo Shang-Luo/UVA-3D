@@ -28,15 +28,31 @@ export type Obstacle = {
   d: number;
   h: number;
 };
+export type Waypoint = {
+  kind: "transit" | "land";
+  position: V;
+  radius: number;
+};
+export function waypoint(w: V | Waypoint): Waypoint {
+  return Array.isArray(w) ? { kind: "transit", position: w, radius: 0.4 } : w;
+}
+export const phases = {
+  navigate: "寻路",
+  descending: "下降",
+  landed: "已着陆",
+  takeoff: "自动起飞",
+  complete: "已到达",
+  blocked: "通路受阻",
+};
 export type Scene = {
   terrain: keyof typeof terrains;
   obstacles: Obstacle[];
   drones: Drone[];
-  waypoints: V[];
+  waypoints: (V | Waypoint)[];
   vision: Sensor;
   cruise: number;
   loop: boolean;
-  algorithm: "formation" | "avoid" | "custom" | "hover";
+  algorithm: "formation" | "avoid" | "custom" | "hover" | "beacon";
 };
 export type DroneState = {
   id: string;
@@ -58,6 +74,14 @@ export type Frame = {
   finished: boolean;
   blocked: boolean;
   plan: V[];
+  beacon?: {
+    phase: keyof typeof phases;
+    relative: V;
+    kind: Waypoint["kind"];
+    radius: number;
+    points: V[];
+    count: number;
+  };
   vision: any;
   detail?: any;
 };
@@ -68,6 +92,7 @@ export const terrains = {
   grid: "空白网格",
   yard: "物流园区",
   slalom: "错列墙避障",
+  beacon: "单机信标导航",
 };
 export const kinds = {
   box: "长方体",

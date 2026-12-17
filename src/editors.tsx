@@ -10,6 +10,7 @@ import {
   Plus,
   FileCode2,
   Waypoints,
+  Radio,
   Route,
   Plane,
   Upload,
@@ -22,6 +23,8 @@ import {
 import { Modal, Num, Position, Switch } from "./ui";
 import {
   kinds,
+  waypoint,
+  type Waypoint,
   droneWidth,
   obstacleSizes as sizes,
   type Scene,
@@ -189,15 +192,30 @@ export function RouteList({
           <Plus />
         </button>
       </div>
-      <p>点击地面添加航点，编队以领机为基准保持初始间距。</p>
+      <p>
+        点击地面添加航点。
+        {cfg.algorithm === "beacon"
+          ? "中途点进入半径后切换。降落点落稳 1 秒，有后续航点时自动起飞。"
+          : "编队以领机为基准保持初始间距。"}
+      </p>
       {cfg.waypoints.map((w, i) => (
         <button
           className={"listitem " + (i === index ? "picked" : "")}
           key={i}
           onClick={() => select(i)}
         >
-          <strong>{String(i + 1).padStart(2, "0")}</strong>航点 {i + 1}
-          <small>{w[2].toFixed(1)} m</small>
+          <strong>{String(i + 1).padStart(2, "0")}</strong>
+          {cfg.algorithm === "beacon"
+            ? waypoint(w).kind === "land"
+              ? "降落点"
+              : "中途点"
+            : "航点 " + (i + 1)}
+          <small>
+            {cfg.algorithm === "beacon"
+              ? "R " + waypoint(w).radius.toFixed(2)
+              : waypoint(w).position[2].toFixed(1)}{" "}
+            m
+          </small>
         </button>
       ))}
     </section>
@@ -214,6 +232,21 @@ export function RouteDetails({
 }) {
   const [s, set] = useState(cfg);
   const w = s.waypoints[i];
+  const solo = s.algorithm === "beacon";
+  const info = w && waypoint(w);
+  const label = solo
+    ? "单机信标导航"
+    : s.algorithm === "avoid"
+      ? "编队避障"
+      : "编队巡航";
+  function update(point: Waypoint) {
+    set({
+      ...s,
+      waypoints: s.waypoints.map((old, j) =>
+        j === i ? (solo ? point : point.position) : old,
+      ),
+    });
+  }
   function move(j: number) {
     const waypoints = s.waypoints.slice();
     waypoints.splice(i, 1);
@@ -226,15 +259,53 @@ export function RouteDetails({
       {w && (
         <>
           <h4>航点 {i + 1} · 位置</h4>
+          {solo && (
+            <div className="pointKinds" role="group" aria-label="航点类型">
+              {(["transit", "land"] as const).map((kind) => (
+                <button
+                  key={kind}
+                  aria-pressed={info.kind === kind}
+                  onClick={() => {
+                    if (kind !== info.kind)
+                      update({
+                        ...info,
+                        kind,
+                        position: [
+                          info.position[0],
+                          info.position[1],
+                          kind === "land" ? 0 : s.drones[0].start[2],
+                        ],
+                        radius: kind === "land" ? 1.2 : 0.4,
+                      });
+                  }}
+                >
+                  {kind === "land" ? "降落点" : "中途点"}
+                </button>
+              ))}
+            </div>
+          )}
           <Position
-            v={w}
-            set={(v: V) =>
-              set({
-                ...s,
-                waypoints: s.waypoints.map((x, j) => (i === j ? v : x)),
-              })
-            }
+            ground={info.kind === "land"}
+            v={info.position}
+            set={(position: V) => update({ ...info, position })}
           />
+          {solo && (
+            <>
+              <Num
+                label="范围半径"
+                min={0.1}
+                max={20}
+                step={0.05}
+                n={info.radius}
+                set={(radius) => update({ ...info, radius })}
+              />
+              <p>
+                {info.kind === "land"
+                  ? "地面高度 0 m，需在圆内触地。"
+                  : "进入以此点为中心的球形范围即通过。"}
+              </p>
+            </>
+          )}
           <div className="actions">
             <button
               className="sub"
@@ -267,14 +338,14 @@ export function RouteDetails({
           </div>
         </>
       )}
-      <h4>{s.algorithm === "avoid" ? "编队避障" : "编队巡航"}</h4>
+      <h4>{label}</h4>
       <Num
         label="巡航速度"
         n={s.cruise}
         unit="m/s"
         set={(cruise) => set({ ...s, cruise })}
         min={0.1}
-        max={10}
+        max={solo ? 2 : 10}
       />
       <div className="split setting">
         循环执行
@@ -286,7 +357,7 @@ export function RouteDetails({
       </div>
       <p>
         坐标为东、北、上方向的米数。应用后将使用
-        {s.algorithm === "avoid" ? "编队避障" : "编队巡航"}并重置仿真。
+        {label}并重置仿真。
       </p>
       <button
         className="primary block"
@@ -294,7 +365,11 @@ export function RouteDetails({
           save(
             {
               ...s,
-              algorithm: s.algorithm === "avoid" ? "avoid" : "formation",
+              algorithm: solo
+                ? "beacon"
+                : s.algorithm === "avoid"
+                  ? "avoid"
+                  : "formation",
             },
             i,
           )
@@ -323,39 +398,43 @@ export function Algorithms({
   return (
     <Modal title="算法管理" close={close}>
       <div className="body">
-        {(["formation", "avoid", "hover", "custom"] as const).map((k, i) => {
-          const Icon = [Waypoints, Route, Plane, FileCode2][i];
-          return (
-            <button
-              key={k}
-              className={"choice " + (algo === k ? "picked" : "")}
-              onClick={() => choose(k)}
-            >
-              <Icon />
-              <span>
-                {
-                  [
-                    "编队巡航",
-                    "编队避障",
-                    "定点悬停",
-                    file?.name || "自定义 Python 算法",
-                  ][i]
-                }
-                <small>
+        {(["formation", "avoid", "beacon", "hover", "custom"] as const).map(
+          (k, i) => {
+            const Icon = [Waypoints, Route, Radio, Plane, FileCode2][i];
+            return (
+              <button
+                key={k}
+                className={"choice " + (algo === k ? "picked" : "")}
+                onClick={() => choose(k)}
+              >
+                <Icon />
+                <span>
                   {
                     [
-                      "保持队形直飞航点，不主动避障",
-                      "按静态地图规划整队绕行路线，限速 3 m/s",
-                      "速度指令归零，保持悬停",
-                      "调用 step(state)，每秒更新 10 次",
+                      "编队巡航",
+                      "编队避障",
+                      "单机信标导航",
+                      "定点悬停",
+                      file?.name || "自定义 Python 算法",
                     ][i]
                   }
-                </small>
-              </span>
-              {algo === k && <Check />}
-            </button>
-          );
-        })}
+                  <small>
+                    {
+                      [
+                        "保持队形直飞航点，不主动避障",
+                        "按静态地图规划整队绕行路线，限速 3 m/s",
+                        "仅用当前信标与激光雷达寻路，限速 2 m/s",
+                        "速度指令归零，保持悬停",
+                        "调用 step(state)，每秒更新 10 次",
+                      ][i]
+                    }
+                  </small>
+                </span>
+                {algo === k && <Check />}
+              </button>
+            );
+          },
+        )}
         <div className="actions">
           <label className="sub">
             <Upload />
@@ -398,8 +477,31 @@ export function Algorithms({
           className="primary"
           disabled={algo === "custom" && !file}
           onClick={() => {
+            if (algo === "beacon" && cfg.drones.length !== 1)
+              return setErr(
+                "请保留一架无人机，或从场景菜单加载「单机信标导航」。",
+              );
+            if (
+              algo === "beacon" &&
+              (!cfg.drones[0].sensors.lidar.enabled ||
+                cfg.drones[0].sensors.lidar.hz < 5)
+            )
+              return setErr("请先启用至少 5 Hz 的激光雷达。");
+            if (
+              algo !== "beacon" &&
+              cfg.waypoints.some((w) => waypoint(w).kind === "land")
+            )
+              return setErr("其它算法不支持自动着陆，请先将降落点改为中途点。");
             client.file = file;
-            apply({ ...cfg, algorithm: algo });
+            apply({
+              ...cfg,
+              algorithm: algo,
+              cruise: algo === "beacon" ? Math.min(2, cfg.cruise) : cfg.cruise,
+              waypoints:
+                algo === "beacon"
+                  ? cfg.waypoints.map(waypoint)
+                  : cfg.waypoints.map((w) => waypoint(w).position),
+            });
           }}
         >
           应用并重置仿真

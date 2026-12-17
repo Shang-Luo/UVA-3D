@@ -56,6 +56,9 @@ import {
 import { World, portrait } from "./world";
 import {
   MAP_HALF,
+  waypoint,
+  phases,
+  type V,
   obstacleSizes,
   clock,
   names,
@@ -385,14 +388,18 @@ function App() {
   const drone = cfg?.drones[i],
     d = frame?.drones[i];
   const layers = w?.layers;
+  const lastWaypoint = cfg?.waypoints.at(-1);
+  const lastPosition = lastWaypoint && waypoint(lastWaypoint).position;
   const algo =
-    cfg?.algorithm === "formation"
-      ? "编队巡航"
-      : cfg?.algorithm === "avoid"
-        ? "编队避障"
-        : cfg?.algorithm === "hover"
-          ? "定点悬停"
-          : (client.file?.name ?? "Python");
+    cfg?.algorithm === "beacon"
+      ? "单机信标导航"
+      : cfg?.algorithm === "formation"
+        ? "编队巡航"
+        : cfg?.algorithm === "avoid"
+          ? "编队避障"
+          : cfg?.algorithm === "hover"
+            ? "定点悬停"
+            : (client.file?.name ?? "Python");
   function log(text: string, kind = "info") {
     setEvents((prev) => [
       ...prev.slice(-149),
@@ -627,13 +634,19 @@ function App() {
       show("最多 60 个任务航点");
       return;
     }
+    const position: V = [
+      p[0],
+      p[1],
+      lastPosition?.[2] ||
+        (cfg.algorithm === "beacon" ? cfg.drones[0].start[2] : 5),
+    ];
     setIndex(cfg.waypoints.length);
     apply(
       {
         ...cfg,
         waypoints: [
           ...cfg.waypoints,
-          [p[0], p[1], cfg.waypoints.at(-1)?.[2] ?? 5],
+          cfg.algorithm === "beacon" ? waypoint(position) : position,
         ],
       },
       "已添加任务航点",
@@ -729,8 +742,14 @@ function App() {
                     无人机集群 <b>{cfg.drones.length}</b>
                   </h2>
                   <button
-                    title="添加无人机"
-                    disabled={cfg.drones.length >= 24}
+                    title={
+                      cfg.algorithm === "beacon"
+                        ? "信标导航仅支持单机"
+                        : "添加无人机"
+                    }
+                    disabled={
+                      cfg.drones.length >= 24 || cfg.algorithm === "beacon"
+                    }
                     className="ico plus"
                     onClick={() => open("add")}
                   >
@@ -788,6 +807,62 @@ function App() {
                   <ChevronRight />
                 </button>
               </section>
+              {frame.beacon && (
+                <section className="pad signal">
+                  <div className="split">
+                    <h3>
+                      <Radio />
+                      信标 {frame.target + 1} / {cfg.waypoints.length}
+                    </h3>
+                    <strong>{phases[frame.beacon.phase]}</strong>
+                  </div>
+                  <div className="split">
+                    <span>
+                      {frame.beacon.kind === "land" ? "降落点" : "中途点"} · R{" "}
+                      {frame.beacon.radius} m
+                    </span>
+                    <span>
+                      {frame.beacon.kind === "land" ? "水平 " : "距离 "}
+                      {Math.hypot(
+                        ...frame.beacon.relative.slice(
+                          0,
+                          frame.beacon.kind === "land" ? 2 : 3,
+                        ),
+                      ).toFixed(2)}{" "}
+                      m
+                    </span>
+                  </div>
+                  <div
+                    className="delta"
+                    title="信标相对机身中心的东、北、上偏移量（米）"
+                  >
+                    {frame.beacon.relative.map((n, j) => (
+                      <span key={j}>
+                        {"XYZ"[j]}{" "}
+                        <b>{(Math.abs(n) < 0.005 ? 0 : n).toFixed(2)}</b>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="split">
+                    <span>
+                      雷达点云 · {frame.beacon.count.toLocaleString()}
+                    </span>
+                    <button
+                      title="导出点云 PLY"
+                      onClick={() =>
+                        download(
+                          new Blob([w.pointMap.ply()], {
+                            type: "application/octet-stream",
+                          }),
+                          "lidar-" + frame.tick + ".ply",
+                        )
+                      }
+                    >
+                      <Download /> PLY
+                    </button>
+                  </div>
+                </section>
+              )}
               <section className="events">
                 <div className="split">
                   <h3>
@@ -822,9 +897,7 @@ function App() {
               cfg={cfg}
               index={index}
               select={setIndex}
-              add={() =>
-                addWaypoint([0, Number((cfg.waypoints.at(-1)?.[1] ?? 0) + 2)])
-              }
+              add={() => addWaypoint([0, Number((lastPosition?.[1] ?? 0) + 2)])}
             />
           )}
         </aside>
@@ -942,6 +1015,24 @@ function App() {
                       : "选择障碍物进行编辑"
                     : "点击地面添加航点"}
                   <button onClick={() => go("sim")}>完成</button>
+                </div>
+              )}
+              {frame.beacon && mode === "sim" && (
+                <div className="trial hud" role="group" aria-label="视图切换">
+                  {[false, true].map((on) => (
+                    <button
+                      key={String(on)}
+                      aria-pressed={w.mapView === on}
+                      onClick={() => {
+                        w.mapView = on;
+                        w.dirty = true;
+                        rerender((v) => v + 1);
+                      }}
+                    >
+                      {on ? <Scan /> : <Box />}
+                      {on ? "点云地图" : "仿真场景"}
+                    </button>
+                  ))}
                 </div>
               )}
               {cfg.terrain === "slalom" &&
@@ -1259,6 +1350,11 @@ function App() {
           {modal === "terrain" && (
             <Modal title="切换场景" close={close}>
               <div className="body">
+                {chooseTerrain === "beacon" && (
+                  <p>
+                    单架无人机仅接收当前航点的相对位置和激光雷达回波。它需要绕过两道错列墙，经过中途点，在第一个降落点着陆，自动复飞绕过圆柱，最后在第二个降落点停机。播放时可切换至「点云地图」。
+                  </p>
+                )}
                 {chooseTerrain === "slalom" && (
                   <p>
                     三架无人机保持队形，前往 18
@@ -1281,7 +1377,10 @@ function App() {
                       (r) => r.json(),
                     );
                     setIndex(0);
-                    if (chooseTerrain === "slalom") {
+                    if (
+                      chooseTerrain === "slalom" ||
+                      chooseTerrain === "beacon"
+                    ) {
                       go("sim");
                       w.setLayer("paths", true);
                     }

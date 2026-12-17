@@ -2,8 +2,9 @@ import math
 
 import numpy as np
 
-from .geometry import World, rotation
-from .model import HZ, Field, Identity, Model, Scene
+from .beacon import CELL, Navigator, Signal
+from .geometry import REST_HEIGHT, World, rotation
+from .model import AIRFRAME, HZ, Field, Identity, Model, Scene, Waypoint
 from .planner import plan_leg
 from .sensors import sample
 
@@ -46,6 +47,54 @@ class Engine:
         self.blocked = False
         self.plan_target()
         sample(self)
+        self.nav = None
+        if cfg.algorithm == "beacon" and cfg.waypoints and not self.contact:
+            self.nav = Navigator(cfg.cruise, REST_HEIGHT)
+            self.navigate()
+
+    def broadcast(self, receiver):
+        # The transmitter alone knows the current waypoint in the world frame.
+        w = self.cfg.waypoints[self.target]
+        if not isinstance(w, Waypoint):
+            w = Waypoint(kind="transit", position=w, radius=0.4)
+        return Signal(tuple(w.position - receiver), w.kind, w.radius)
+
+    def navigate(self):
+        nav = self.nav
+        now = self.tick / HZ
+        scan = self.readings[0]["lidar"]
+        if scan["time"] != now and self.tick % CONTROL_TICKS:
+            return
+        signal = self.broadcast(self.pos[0])
+        nav.fix(signal, now)
+        if scan["time"] == now:
+            offset = self.rot[0, :, 2] * AIRFRAME["lidarHeight"]
+            nav.scan(np.asarray(scan["points"]).reshape(-1, 3) + offset)
+        if self.tick % CONTROL_TICKS:
+            return
+        if nav.fly(signal, now):
+            if self.target + 1 < len(self.cfg.waypoints) or (
+                self.cfg.loop and len(self.cfg.waypoints) > 1
+            ):
+                self.target = (self.target + 1) % len(self.cfg.waypoints)
+                nav.lock(self.broadcast(self.pos[0]))
+            else:
+                self.finished = True
+                self.vel[:] = 0
+                if nav.phase != "landed":
+                    nav.phase = "complete"
+                nav.route = []
+        self.blocked = nav.phase == "blocked"
+        # Convert only for the spectator renderer, never fed into navigation.
+        self.plan = (
+            [self.pos[0].tolist()]
+            + [
+                (self.starts[0] + (a * CELL, b * CELL, nav.destination[2])).tolist()
+                for a, b in nav.route
+            ]
+            if nav.route
+            else []
+        )
 
     def plan_target(self):
         if self.cfg.algorithm == "avoid" and self.cfg.waypoints and not self.contact:
@@ -65,6 +114,8 @@ class Engine:
         self.messages = [commands.get(k, idle).message for k in self.world.ids]
 
     def guidance(self):
+        if self.nav:
+            return self.nav.velocity[None, :]
         if self.cfg.algorithm == "custom":
             if self.commands is None:
                 raise ValueError("等待算法控制指令")
@@ -113,10 +164,28 @@ class Engine:
         diff = (ref - self.rpy + math.pi) % (2 * math.pi) - math.pi
         rates = np.clip(diff * 6.0, -1.8, 1.8)
         rpy = self.rpy + DT * rates
+        # Resolve only a gentle, in-disk touchdown. Leave the entire swept
+        # obstacle/rotor collision test active, including during lift-off.
+        touchdown = (
+            self.nav
+            and self.nav.phase == "descending"
+            and pos[0, 2] <= REST_HEIGHT
+            and np.linalg.norm(vel[0]) < 0.35
+            and np.linalg.norm(self.broadcast(pos[0]).relative[:2])
+            <= self.cfg.waypoints[self.target].radius
+        )
+        if touchdown:
+            pos[0, 2] = math.nextafter(REST_HEIGHT, math.inf)
+            vel[:] = 0
+            acc[:] = 0
+            rates[:] = 0
+            rpy[:, :2] = 0
         rot = rotation(rpy)
         self.contact = self.world.collision(self.pos, pos, self.rot, rot)
         if self.contact:
             return False
+        if touchdown:
+            self.nav.touchdown((self.tick + 1) / HZ)
         # Body angular rates for ZYX Euler angles.
         a, b = self.rpy[:, :2].T
         u, v, w = rates.T
@@ -133,6 +202,8 @@ class Engine:
         )
         self.tick += 1
         sample(self)
+        if self.nav:
+            self.navigate()
         if self.tick % CONTROL_TICKS == 0:
             self.commands = None
         return True
@@ -170,6 +241,17 @@ class Engine:
             needControl=ask,
             vision=self.vision,
         )
+        if self.nav:
+            signal = self.broadcast(self.pos[0])
+            result["beacon"] = {
+                "phase": self.nav.phase,
+                "relative": signal.relative,
+                "kind": signal.kind,
+                "radius": signal.radius,
+                "points": self.nav.pending,
+                "count": len(self.nav.points),
+            }
+            self.nav.pending = []
         if inspect and selected in self.world.ids:
             result["detail"] = (
                 self.vision
