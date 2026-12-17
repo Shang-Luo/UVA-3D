@@ -32,6 +32,7 @@ import {
   Scan,
   Settings,
   SlidersHorizontal,
+  CircleDashed,
   Square,
   StepForward,
   Terminal,
@@ -53,14 +54,14 @@ import {
   readLimit,
   type RenderLimit,
 } from "./performance";
-import { WaypointTools, WaypointWheel } from "./WaypointTools";
+import { newObstacle } from "./placement";
+import { TransformTools, ToolWheel, type ToolMode } from "./WaypointTools";
 import { World, portrait } from "./world";
 import {
   MAP_HALF,
   waypoint,
   phases,
   type V,
-  obstacleSizes,
   clock,
   names,
   terrains,
@@ -362,8 +363,32 @@ function App() {
   const [routeDraft, setRouteDraft] = useState<Scene>();
   const [snap, setSnap] = useState(false);
   const routeScene = routeDraft ?? cfg;
+  const [mapDraft, setMapDraft] = useState<Scene>();
+  const [transform, chooseTransform] = useState<ToolMode>("translate");
+  const [wheelOpen, setWheelOpen] = useState(true);
+  const [groundSnap, setGroundSnap] = useState(false);
+  const [modelSnap, setModelSnap] = useState(false);
+  const [angleSnap, setAngleSnap] = useState(false);
+  const mapScene = mapDraft ?? cfg;
+  const item = mode === "map" ? mapScene?.obstacles[index] : undefined;
+  const toolMode =
+    mode === "route" && routeScene?.waypoints[index]
+      ? "waypoint"
+      : item?.kind === "container"
+        ? transform
+        : null;
+  function selectObstacle(n: number) {
+    if (n !== index) {
+      setMapDraft(undefined);
+      chooseTransform("translate");
+    }
+    pick(null);
+    setIndex(n);
+    panel("");
+  }
   const [tool, pick] = useState<Kind | null>(null),
     [view, setView] = useState<Cam>("orbit");
+  const placing = mode === "map" && tool !== null;
   const [menu, setMenu] = useState(""),
     [modal, open] = useState(""),
     [sensor, inspect] = useState("");
@@ -421,10 +446,14 @@ function App() {
   function go(m: Mode) {
     if (m !== mode && m !== "sim") {
       client.pause();
-      setIndex(m === "route" ? -1 : 0);
+      setIndex(-1);
+      chooseTransform("translate");
       panel("left");
     } else panel("");
-    if (mode !== m) setRouteDraft(undefined);
+    if (mode !== m) {
+      setRouteDraft(undefined);
+      setMapDraft(undefined);
+    }
     setMode(m);
     setMenu("");
     pick(null);
@@ -524,6 +553,7 @@ function App() {
       setRates({ fps: 0, steps: 0 });
       engine.setScene(s);
       setRouteDraft(undefined);
+      setMapDraft(undefined);
       setCfg(s);
       if (initial) {
         log("已加载" + terrains[s.terrain]);
@@ -572,8 +602,12 @@ function App() {
     };
     w.edit = (n, p) => {
       if (n >= 0) {
+        if (mode === "map") {
+          selectObstacle(n);
+          return;
+        }
         setIndex(n);
-        panel(mode === "map" ? "right" : "");
+        panel("");
         if (mode === "sim") {
           client.pause();
           setMode("route");
@@ -586,19 +620,12 @@ function App() {
           show("最多 100 个障碍物");
           return;
         }
-        let q = 1;
-        while (cfg.obstacles.some((o) => o.id === "OBJ-" + q)) q++;
         const obstacles = [
           ...cfg.obstacles,
-          {
-            kind: tool,
-            x: p[0],
-            y: p[1],
-            z: 0,
-            ...obstacleSizes[tool],
-            id: "OBJ-" + q,
-          },
+          newObstacle(cfg.obstacles, tool, [p[0], p[1], p[2] ?? 0]),
         ];
+        chooseTransform("translate");
+        pick(null);
         setIndex(obstacles.length - 1);
         apply({ ...cfg, obstacles }, "已添加" + kinds[tool]);
       } else if (mode === "route") addWaypoint(p);
@@ -613,12 +640,23 @@ function App() {
       );
   }, [w, cfg, mode, index, routeDraft]);
   useEffect(() => {
+    if (w && item?.kind === "container")
+      w.previewContainer(index, item, transform === "rotate");
+  }, [w, item, index, transform, cfg, mode]);
+  useEffect(() => {
+    if (w && cfg)
+      w.setPlacement(mode === "map" ? tool : null, groundSnap, modelSnap);
+  }, [w, cfg, mode, tool, groundSnap, modelSnap]);
+  useEffect(() => {
     client.watch(drone?.id ?? "", sensor || (layers?.cloud ? "lidar" : ""));
   }, [i, sensor, layers?.cloud, cfg]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (mode === "route" && !modal && !menu && !side) setIndex(-1);
+        if (mode !== "sim" && !modal && !menu && !side) {
+          if (mode === "map") selectObstacle(-1);
+          else setIndex(-1);
+        }
         close();
         setMenu("");
         panel("");
@@ -904,8 +942,12 @@ function App() {
             <MapList
               cfg={cfg}
               index={index}
-              choose={setIndex}
-              pick={pick}
+              choose={selectObstacle}
+              pick={(k) => {
+                selectObstacle(-1);
+                pick(k);
+                panel("");
+              }}
               tool={tool}
             />
           )}
@@ -933,16 +975,35 @@ function App() {
             <div className="loading">{error || "正在初始化三维仿真…"}</div>
           ) : (
             <>
-              {mode === "route" && routeScene?.waypoints[index] && (
-                <WaypointTools
-                  key={index}
+              {toolMode && (
+                <TransformTools
+                  key={toolMode + index}
+                  mode={toolMode}
                   world={w}
-                  scene={routeScene}
                   index={index}
-                  snap={snap}
-                  preview={setRouteDraft}
-                  save={(s) => apply(s, "已移动航点 " + (index + 1))}
+                  scene={mode === "map" ? mapScene! : routeScene!}
+                  snap={toolMode === "rotate" ? angleSnap : snap}
+                  preview={mode === "map" ? setMapDraft : setRouteDraft}
+                  save={(s) =>
+                    apply(
+                      s,
+                      mode === "map"
+                        ? "已更新集装箱 " + item?.id
+                        : "已移动航点 " + (index + 1),
+                    )
+                  }
                 />
+              )}
+              {mode !== "sim" && (
+                <button
+                  className="hud wheelToggle"
+                  title={wheelOpen ? "关闭工具菜单" : "开启工具菜单"}
+                  aria-pressed={wheelOpen}
+                  onClick={() => setWheelOpen((v) => !v)}
+                >
+                  <CircleDashed />
+                  <span>工具菜单</span>
+                </button>
               )}
               <div className="hudTop">
                 <button
@@ -1041,9 +1102,13 @@ function App() {
               {mode !== "sim" && (
                 <div className="editHint hud">
                   {mode === "map"
-                    ? tool
-                      ? "点击地面放置" + kinds[tool]
-                      : "选择障碍物进行编辑"
+                    ? toolMode === "rotate"
+                      ? "拖动圆环旋转集装箱"
+                      : toolMode === "translate"
+                        ? "拖动箭头平移集装箱"
+                        : tool
+                          ? "单击确认放置" + kinds[tool]
+                          : "选择障碍物进行编辑"
                     : routeScene?.waypoints[index]
                       ? "拖动箭头调整航点"
                       : "点击地面添加航点"}
@@ -1160,12 +1225,20 @@ function App() {
             </>
           )}
         </main>
-        {loaded &&
-          !menu &&
-          mode === "route" &&
-          routeScene?.waypoints[index] && (
-            <WaypointWheel snap={snap} toggle={() => setSnap((v) => !v)} />
-          )}
+        {loaded && !menu && wheelOpen && (toolMode || placing) && (
+          <ToolWheel
+            mode={toolMode ?? "place"}
+            choose={chooseTransform}
+            snap={placing ? groundSnap : snap}
+            angleSnap={placing ? modelSnap : angleSnap}
+            toggle={() =>
+              placing ? setGroundSnap((v) => !v) : setSnap((v) => !v)
+            }
+            toggleAngle={() =>
+              placing ? setModelSnap((v) => !v) : setAngleSnap((v) => !v)
+            }
+          />
+        )}
         <aside className="right">
           {loaded && mode === "sim" && (
             <>
@@ -1242,8 +1315,15 @@ function App() {
           )}
           {loaded && mode === "map" && (
             <MapDetails
-              key={JSON.stringify(cfg.obstacles[index])}
-              item={cfg.obstacles[index]}
+              key={item?.id}
+              item={item}
+              placing={tool}
+              set={(o) =>
+                setMapDraft({
+                  ...cfg,
+                  obstacles: cfg.obstacles.map((a, j) => (index === j ? o : a)),
+                })
+              }
               save={(o) =>
                 apply(
                   {
@@ -1263,7 +1343,7 @@ function App() {
                   },
                   "已移除障碍物",
                 );
-                setIndex(Math.max(0, index - 1));
+                selectObstacle(-1);
               }}
             />
           )}

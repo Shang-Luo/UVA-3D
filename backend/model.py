@@ -101,6 +101,14 @@ class Obstacle(Model):
     w: Size
     d: Size
     h: Size
+    # Degrees about east, north, up. Missing in scenes saved before rotation.
+    rotation: tuple[float, float, float] = (0, 0, 0)
+
+    @model_validator(mode="after")
+    def check_rotation(self):
+        if any(self.rotation) and self.kind != "container":
+            raise ValueError("只有集装箱支持旋转")
+        return self
 
     @property
     def round(self):

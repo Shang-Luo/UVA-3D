@@ -61,7 +61,7 @@ export function projectAxes(
 }
 
 export function dragPosition(
-  point: Waypoint,
+  point: Waypoint | { kind: "container"; position: V },
   axis: number,
   h: Handle,
   dx: number,
@@ -76,10 +76,12 @@ export function dragPosition(
   const metres =
     along / Math.max(h.scale * 0.05, h.scale + along * h.depthRate);
   let value = position[axis] + metres;
-  if (axis !== 2 && snap)
-    value = Math.sign(value) * 2 * Math.round(Math.abs(value) / 2);
-  const low = axis === 2 ? 0.4 : -MAP_HALF,
+
+  const low = axis === 2 ? (point.kind === "container" ? 0 : 0.4) : -MAP_HALF,
     high = axis === 2 ? 60 : MAP_HALF;
-  position[axis] = +Math.min(high, Math.max(low, value)).toFixed(2);
+  // Reject the raw candidate first: a negative height must not snap to zero.
+  if (!Number.isFinite(value) || value < low || value > high) return position;
+  if (snap) value = Math.sign(value) * 2 * Math.round(Math.abs(value) / 2);
+  if (value >= low && value <= high) position[axis] = +value.toFixed(2);
   return position;
 }

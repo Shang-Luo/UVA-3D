@@ -1968,11 +1968,11 @@ input {
 .waypointWheel {
   z-index: 3;
   --radius: max(
-    46px,
+    50px,
     min(
-      350px,
-      (50vw - var(--right) - 14px) / 0.966,
-      (50vh - var(--header) - 52px) / 0.7071
+      250px,
+      (50vw - var(--right) - 26px)/0.966,
+      (50vh - var(--header) - 72px)/0.7071
     )
   );
   position: fixed;
@@ -1989,20 +1989,12 @@ input {
   transform: rotate(var(--angle)) translateX(var(--radius))
     rotate(calc(-1 * var(--angle)));
 }
-.wheelSlot i,
 .gridSnap {
   position: absolute;
   top: 0;
   left: 0;
   transform: translate(-50%, -50%);
   border-radius: 50%;
-}
-.wheelSlot i {
-  width: 12px;
-  height: 12px;
-  background: #17283650;
-  border: 1px solid #edf6ff94;
-  box-shadow: 0 0 0 2px #12203230;
 }
 .gridSnap {
   width: 42px;
@@ -2046,43 +2038,133 @@ input {
   box-shadow: 0 3px 10px #0e172466;
   pointer-events: none;
 }
+
+.wheelSlot[data-left="true"] [role="tooltip"] {
+  left: auto;
+  right: calc(100% + 10px);
+}
+.full .waypointWheel {
+  z-index: 11;
+}
 @media (max-width: 1010px) {
   .waypointWheel {
     --radius: max(
-      45px,
-      min(350px, (50vw - 26px)/0.966, (50vh - var(--header) - 72px)/0.7071)
+      44px,
+      min(250px, (50vw - 124px)/0.966, (50vh - var(--header) - 72px)/0.7071)
     );
   }
+}
+.full .waypointWheel {
+  --radius: max(44px, min(250px, (50vw - 124px)/0.966, (50vh - 86px)/0.7071));
 }
 @media (max-width: 745px) {
-  .waypointWheel {
-    --radius: max(
-      48px,
-      min((50vw - 114px)/0.7071, (50vh - var(--header) - 72px)/0.7071)
-    );
-  }
   .gridSnap [role="tooltip"] {
-    padding: 4px 5px;
     font-size: 10px;
-    left: calc(100% + 5px);
+    padding: 4px 5px;
+  }
+  .gridSnap {
+    width: 36px;
+    height: 36px;
   }
 }
-
-.full .waypointWheel {
-  z-index: 11;
-  --radius: max(
-    46px,
-    min(350px, (50vw - 26px)/0.966, (50vw - 112px)/0.7071, (50vh - 70px)/0.7071)
-  );
+button.hud.wheelToggle {
+  position: absolute;
+  left: 19px;
+  bottom: 105px;
+  border-radius: 20px;
+  height: 34px;
+  font-size: 12px;
+  background: #333e48;
+  color: #d3d8de;
 }
-@media (min-width: 1011px) and (max-height: 780px) {
-  .viewport:has(.axisOrigin) .hudTop {
-    top: 4px;
+button.hud.wheelToggle[aria-pressed="true"] {
+  color: var(--mint);
+  background: #142b30ea;
+  border-color: #56ffd449;
+}
+button.hud.wheelToggle:hover {
+  border-color: #ffffff99;
+}
+@media (max-width: 760px) {
+  button.hud.wheelToggle {
+    left: 12px;
+    bottom: 166px;
+    padding: 0 10px;
   }
-  .viewport:has(.axisOrigin) .hudTop button.hud {
-    height: 26px;
-  }
-  .viewport:has(.axisOrigin) .editHint {
-    top: 40px;
+}
+.turnRings {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+  fill: none;
+}
+.turnRings path {
+  stroke-linejoin: round;
+}
+.ringHit {
+  cursor: grab;
+  pointer-events: stroke;
+  stroke: transparent;
+  stroke-width: 13;
+  touch-action: none;
+}
+.ringEdge {
+  stroke: #071323bc;
+  stroke-width: 5.5;
+}
+.ringLine {
+  stroke: var(--axis-color);
+  stroke-width: 3.3;
+}
+.turnRings g:is(:hover, [data-dragging="true"]) .ringEdge {
+  stroke: #fff;
+  stroke-width: 6.5;
+}
+.turnRings g:is(:hover, [data-dragging="true"]) .ringLine {
+  stroke-width: 4.5;
+}
+.turnRings g[data-dragging="true"] .ringHit {
+  cursor: grabbing;
+}
+.axisOrigin:has(.turnRings) output {
+  top: -15px;
+}
+.planeKey {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 6px 0;
+}
+.planeKey span:first-child {
+  color: #ff817d;
+}
+.planeKey span:nth-child(2) {
+  color: #63ef83;
+}
+.planeKey span:last-child {
+  color: #71baff;
+}
+.placementNote {
+  position: absolute;
+  left: 50%;
+  bottom: 108px;
+  transform: translateX(-50%);
+  padding: 7px 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #9be7ff;
+  pointer-events: none;
+  white-space: pre;
+}
+@media (max-width: 600px) {
+  .placementNote {
+    bottom: 162px;
+    font-size: 10px;
+    padding: 5px;
   }
 }

@@ -1,4 +1,5 @@
 import * as T from "three";
+import { placeContainer } from "./container.ts";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {
@@ -378,8 +379,18 @@ export function obstacle(o: Obstacle) {
   const g = new T.Group(),
     base = new T.Group();
   const { w, d, h } = o;
+  // Keep editor-created objects visually stable while moving them. Preserve the
+  // original terrain-specific palettes and erosion patterns for preset models.
+  const variant = /^OBJ-(\d+)$/.exec(o.id)?.[1];
   if (o.kind === "rock") {
-    mesa(base, 0, 0, w / 2, h, random(100 + Math.round(o.x * 19)));
+    mesa(
+      base,
+      0,
+      0,
+      w / 2,
+      h,
+      random(100 + (variant ? Number(variant) : Math.round(o.x * 19))),
+    );
   } else if (o.kind === "column") {
     rod(g, 0x939ba2, 0, h / 2, 0, w / 2, h, 32);
     for (const y of [0.08, 0.82, 0.91])
@@ -406,7 +417,9 @@ export function obstacle(o: Obstacle) {
   } else {
     const L = Math.max(w, d),
       D = Math.min(w, d);
-    const blue = (o.y > 10 && o.x > 0) || o.z > 0;
+    const blue = variant
+      ? Number(variant) % 2 === 0
+      : (o.y > 10 && o.x > 0) || o.z > 0;
     const color = blue ? 0x427080 : 0xcc5826,
       dark = blue ? 0x234052 : 0x873d24,
       light = blue ? 0x6794a3 : 0xed783a;
@@ -492,6 +505,15 @@ export function obstacle(o: Obstacle) {
     const bounds = new T.Box3().setFromObject(m);
     const size = bounds.getSize(new T.Vector3());
     const center = bounds.getCenter(new T.Vector3());
+    if (o.kind === "container") {
+      m.position.copy(center).negate();
+      base.add(m);
+      base.scale.set(1 / size.x, 1 / size.y, 1 / size.z);
+      const pivot = new T.Group();
+      pivot.add(base);
+      placeContainer(pivot, o);
+      return pivot;
+    }
     base.scale.set(
       w / size.x,
       h / size.y,

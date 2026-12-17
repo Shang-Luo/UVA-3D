@@ -49,7 +49,7 @@ test("screen drags recover the 3D axis coordinate across perspective and camera 
   }
 });
 
-test("snap rounds only the horizontal axis being dragged to a world multiple of two", () => {
+test("snap rounds the dragged axis including altitude to a multiple of two", () => {
   assert.deepEqual(
     dragPosition(point, 0, handle, 16, 30, true),
     [2, -2.5, 3.25],
@@ -58,10 +58,7 @@ test("snap rounds only the horizontal axis being dragged to a world multiple of 
     dragPosition(point, 1, handle, -8, 30, true),
     [1.2, -4, 3.25],
   );
-  assert.deepEqual(
-    dragPosition(point, 2, handle, -8, 0, true),
-    [1.2, -2.5, 2.45],
-  );
+  assert.deepEqual(dragPosition(point, 2, handle, -8, 0, true), [1.2, -2.5, 2]);
   assert.deepEqual(
     dragPosition(point, 1, handle, -8, 0, false),
     [1.2, -3.3, 3.25],
@@ -70,16 +67,25 @@ test("snap rounds only the horizontal axis being dragged to a world multiple of 
 });
 
 test("dragging respects both map boundaries, legal flight heights and ground locking", () => {
-  for (const [axis, sign, value] of [
-    [0, 1, 200],
-    [1, -1, -200],
-    [2, -1, 0.4],
-    [2, 1, 60],
-  ])
-    assert.equal(
-      dragPosition(point, axis, handle, 1e5 * sign, 0, true)[axis],
-      value,
-    );
+  for (const axis of [0, 1, 2])
+    for (const sign of [-1, 1]) {
+      for (const snap of [true, false])
+        assert.deepEqual(
+          dragPosition(point, axis, handle, 1e5 * sign, 0, snap),
+          point.position,
+        );
+    }
+  const box = { kind: "container", position: [-3, 2, 3] };
+  for (const snap of [false, true]) {
+    assert.deepEqual(dragPosition(box, 2, handle, -40, 0, snap), box.position);
+    assert.deepEqual(dragPosition(box, 2, handle, -31, 0, snap), box.position);
+  }
+  assert.deepEqual(dragPosition(box, 2, handle, -30, 0, true), [-3, 2, 0]);
+  assert.deepEqual(dragPosition(box, 0, handle, 20, 0, false), [-1, 2, 3]);
+  assert.deepEqual(
+    dragPosition(point, 2, handle, -25, 0, true),
+    point.position,
+  );
   const pad = { kind: "land", radius: 1, position: [-3, 5, 0] };
   assert.deepEqual(dragPosition(pad, 2, handle, 100, 0, false), pad.position);
   assert.deepEqual(dragPosition(pad, 0, handle, 15, 0, true), [-2, 5, 0]);

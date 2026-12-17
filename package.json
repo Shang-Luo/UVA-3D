@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --experimental-strip-types --test tests/frame-rate.test.mjs tests/scale.test.mjs tests/navigation.test.mjs tests/pointmap.test.mjs tests/waypoint-drag.test.mjs",
+    "test": "node --experimental-strip-types --test tests/frame-rate.test.mjs tests/scale.test.mjs tests/navigation.test.mjs tests/pointmap.test.mjs tests/waypoint-drag.test.mjs tests/containers.test.mjs",
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {

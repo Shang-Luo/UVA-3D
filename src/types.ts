@@ -21,6 +21,7 @@ export type Kind = "box" | "column" | "container" | "rock";
 export type Obstacle = {
   id: string;
   kind: Kind;
+  rotation?: V;
   x: number;
   y: number;
   z: number;

@@ -103,15 +103,33 @@ export function MapList({
   );
 }
 export function MapDetails({
-  item,
+  item: o,
+  placing,
+  set,
   save,
   remove,
 }: {
   item?: Obstacle;
+  placing: Kind | null;
+  set: (o: Obstacle) => void;
   save: (o: Obstacle) => void;
   remove: () => void;
 }) {
-  const [o, set] = useState(item);
+  if (placing)
+    return (
+      <section className="pad">
+        <h2>放置{kinds[placing]}</h2>
+        <p>移动鼠标预览，单击确认，按 Esc 取消。</p>
+        <h4>地面吸附</h4>
+        <p>蓝点标出附近的 2 米网格交点。</p>
+        <h4>模型吸附</h4>
+        <p>长方体和集装箱显示八个顶点，圆柱体和岩柱显示底部中心。</p>
+        <p>
+          吸附范围为鼠标指向位置周围 10
+          米。浅蓝点为当前目标，模型底部中心会对齐到该点。
+        </p>
+      </section>
+    );
   if (!o)
     return (
       <section className="pad">
@@ -128,12 +146,41 @@ export function MapDetails({
       <h2>
         {kinds[o.kind]} · {o.id}
       </h2>
-      <h4>底面中心</h4>
+      <h4>{o.kind === "container" ? "水平中心与底部高度" : "底面中心"}</h4>
       <Position
         min={0}
         v={[o.x, o.y, o.z]}
         set={([x, y, z]) => set({ ...o, x, y, z })}
       />
+      {o.kind === "container" && (
+        <>
+          <h4>旋转角度</h4>
+          <div className="fields">
+            {["X", "Y", "Z"].map((name, i) => (
+              <Num
+                key={name}
+                n={o.rotation?.[i] ?? 0}
+                label={name}
+                unit="°"
+                min={-360}
+                max={360}
+                step={1}
+                rejectInvalid
+                set={(v) => {
+                  const rotation = [...(o.rotation ?? [0, 0, 0])] as V;
+                  rotation[i] = v;
+                  set({ ...o, rotation });
+                }}
+              />
+            ))}
+          </div>
+          <p className="planeKey">
+            <span>YOZ · X</span>
+            <span>ZOX · Y</span>
+            <span>XOY · Z</span>
+          </p>
+        </>
+      )}
       <h4>几何尺寸</h4>
       <div className="fields">
         {(["w", "d", "h"] as const)

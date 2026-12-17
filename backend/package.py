@@ -9,6 +9,8 @@ PATTERNS = (
     "README.md",
     "docs/beacon.png",
     "docs/waypoint-tools.png",
+    "docs/container-rotation.png",
+    "docs/placement.png",
     "LICENSE",
     "backend/dimensions.json",
     "requirements.txt",

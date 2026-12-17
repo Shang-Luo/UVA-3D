@@ -1,4 +1,6 @@
 import * as T from "three";
+import { modelAnchors, newObstacle, placement } from "./placement";
+import { placeContainer } from "./container";
 import { PointMap } from "./pointmap";
 import { CameraKeys } from "./navigation";
 import { FramePacer, RateMeter } from "./performance";
@@ -9,6 +11,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { aircraft, ground, desert, obstacle } from "./models";
 import {
   MAP_HALF,
+  type Kind,
   waypoint,
   airframe as spec,
   type Scene,
@@ -192,6 +195,24 @@ export class World {
   raf = 0;
   dirty = true;
   plane?: T.Mesh;
+  private preview = new T.Group();
+  private snapBalls = new T.InstancedMesh(
+    new T.SphereGeometry(1, 12, 8),
+    new T.MeshBasicMaterial({
+      color: 0xffffff,
+      depthTest: false,
+      depthWrite: false,
+      fog: false,
+      transparent: true,
+    }),
+    100 * 8 + 121,
+  );
+  private placing: Scene["obstacles"][number] | null = null;
+  private groundSnap = false;
+  private anchors: V[] = [];
+  private cursor?: T.Vector2;
+  private placementNote = document.createElement("div");
+
   constructor(public host: HTMLElement) {
     const renderer = this.renderer;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
@@ -209,7 +230,30 @@ export class World {
     this.largeGrid.material.fog = false;
     this.boundary.renderOrder = 3;
     this.scene.add(this.largeGrid, this.boundary);
+    this.snapBalls.frustumCulled = false;
+    this.snapBalls.renderOrder = 100;
+    this.snapBalls.count = 0;
+    this.scene.add(this.preview, this.snapBalls);
+    this.placementNote.className = "placementNote hud";
+    this.placementNote.hidden = true;
+    host.append(this.placementNote);
     const canvas = renderer.domElement;
+    canvas.addEventListener("pointermove", (e) => {
+      if (!this.placing) return;
+      const b = canvas.getBoundingClientRect();
+      this.cursor = new T.Vector2(
+        (2 * (e.clientX - b.left)) / b.width - 1,
+        1 - (2 * (e.clientY - b.top)) / b.height,
+      );
+      this.dirty = true;
+    });
+    canvas.addEventListener("pointerleave", () => {
+      this.cursor = undefined;
+      if (this.placing) {
+        this.hidePlacement();
+        this.dirty = true;
+      }
+    });
     // Leave native right-click gestures alone, including the context menu
     // that OrbitControls normally cancels. Suppress middle-button autoscroll.
     canvas.addEventListener("contextmenu", (e) => e.stopImmediatePropagation());
@@ -301,6 +345,12 @@ export class World {
         ),
         this.camera,
       );
+      if (this.mode === "map" && this.placing) {
+        const point = this.locate(rc);
+        if (point) this.edit(-1, point);
+        else this.outside();
+        return;
+      }
       if (this.mode === "route") {
         const hit = rc
           .intersectObjects(this.route.children, false)
@@ -344,6 +394,104 @@ export class World {
       this.meter.drawn();
     };
     this.raf = requestAnimationFrame(draw);
+  }
+  setPlacement(kind: Kind | null, ground: boolean, models: boolean) {
+    this.groundSnap = ground;
+    this.anchors =
+      models && kind ? this.cfg.obstacles.flatMap(modelAnchors) : [];
+    const draft = kind ? newObstacle(this.cfg.obstacles, kind) : null;
+    if (this.placing?.kind !== draft?.kind || this.placing?.id !== draft?.id) {
+      this.hidePlacement();
+      clear(this.preview);
+      this.placing = draft;
+      if (draft) {
+        const ghost = obstacle(draft);
+        ghost.traverse((child) => {
+          if (!(child instanceof T.Mesh)) return;
+          child.castShadow = child.receiveShadow = false;
+          child.material.transparent = true;
+          child.material.opacity = 0.48;
+          child.material.depthWrite = false;
+          child.renderOrder = 10;
+        });
+        this.preview.add(ghost);
+      }
+    }
+    this.dirty = true;
+  }
+  private hidePlacement() {
+    this.preview.visible = false;
+    this.snapBalls.count = 0;
+    this.placementNote.hidden = true;
+  }
+  private locate(rc: T.Raycaster): V | undefined {
+    this.hidePlacement();
+    const floor = rc.ray.intersectPlane(new T.Plane(UP, 0), new T.Vector3());
+    const hit = this.anchors.length
+      ? rc.intersectObjects(this.objects, true)[0]?.point
+      : undefined;
+    const p = hit ?? floor;
+    if (!p || Math.max(Math.abs(p.x), Math.abs(p.z)) > MAP_HALF) return;
+    const { nearby, selected: nearest } = placement(
+      [p.x, -p.z, p.y],
+      this.groundSnap,
+      this.anchors,
+    );
+    // A directly pointed-at blue marker takes priority over the adjacent
+    // surface. This also lets the user pick a far-side corner through a face.
+    let selected = nearest;
+    let closest = 6;
+    for (const anchor of nearby) {
+      const pos = xyz(anchor);
+      const depth = pos.distanceTo(this.camera.position);
+      if (pos.sub(rc.ray.origin).dot(rc.ray.direction) <= 0) continue;
+      const pixels =
+        (rc.ray.distanceToPoint(xyz(anchor)) *
+          this.host.clientHeight *
+          this.camera.projectionMatrix.elements[5]) /
+        (2 * depth);
+      if (pixels < closest) {
+        closest = pixels;
+        selected = anchor;
+      }
+    }
+    if (
+      !selected &&
+      (!floor || Math.max(Math.abs(floor.x), Math.abs(floor.z)) > MAP_HALF)
+    )
+      return;
+    const result: V = selected ?? [
+      +floor!.x.toFixed(2),
+      +(-floor!.z).toFixed(2),
+      0,
+    ];
+    const matrix = new T.Matrix4();
+    const color = new T.Color();
+    nearby.forEach((candidate, i) => {
+      const pos = xyz(candidate);
+      const size =
+        (this.camera.position.distanceTo(pos) *
+          (candidate === selected ? 15 : 9)) /
+        (this.host.clientHeight * this.camera.projectionMatrix.elements[5]);
+      matrix.makeScale(size, size, size).setPosition(pos);
+      this.snapBalls.setMatrixAt(i, matrix);
+      this.snapBalls.setColorAt(
+        i,
+        color.set(candidate === selected ? 0x63ecff : 0x187cff),
+      );
+    });
+    this.snapBalls.count = nearby.length;
+    this.snapBalls.instanceMatrix.needsUpdate = true;
+    if (this.snapBalls.instanceColor)
+      this.snapBalls.instanceColor.needsUpdate = true;
+    this.preview.visible = true;
+    this.preview.position.set(result[0], result[2], -result[1]);
+    this.placementNote.hidden = false;
+    this.placementNote.textContent =
+      (selected ? "已吸附  " : "预览  ") +
+      result.map((n, i) => "XYZ"[i] + " " + n.toFixed(2)).join("   ") +
+      " m";
+    return result;
   }
   resize() {
     const { clientWidth: w, clientHeight: h } = this.host;
@@ -551,14 +699,61 @@ export class World {
     this.dirty = true;
   }
   selectObject(i: number) {
+    const prev = this.focusObstacle;
+    if (this.cfg.obstacles[prev]?.kind === "container" && this.objects[prev]) {
+      this.previewContainer(prev, this.cfg.obstacles[prev], false);
+    }
     this.focusObstacle = i;
     clear(this.corners);
     const o = this.objects[i];
-    if (o) {
+    if (o && this.cfg.obstacles[i].kind === "container") {
+      const box = new T.BoxGeometry();
+      const edges = new T.LineSegments(
+        new T.EdgesGeometry(box),
+        new T.LineBasicMaterial({
+          color: 0x07ffd2,
+          depthTest: false,
+          transparent: true,
+        }),
+      );
+      box.dispose();
+      edges.renderOrder = 15;
+      this.corners.add(edges);
+      this.previewContainer(i, this.cfg.obstacles[i], false);
+    } else if (o) {
       const corners = new T.BoxHelper(o, 0x07ffd2);
       corners.material.depthTest = false;
       corners.renderOrder = 15;
       this.corners.add(corners);
+    }
+    this.dirty = true;
+  }
+  previewContainer(
+    index: number,
+    object: Scene["obstacles"][number],
+    ghost: boolean,
+  ) {
+    const model = this.objects[index];
+    if (!model || this.cfg.obstacles[index]?.kind !== "container") return;
+    placeContainer(model, object);
+    model.traverse((child) => {
+      if (!(child instanceof T.Mesh)) return;
+      const material = child.material;
+      if (material.transparent !== ghost) {
+        material.transparent = ghost;
+        material.depthWrite = !ghost;
+        material.opacity = ghost ? 0.23 : 1;
+        material.needsUpdate = true;
+        child.castShadow = !ghost;
+      }
+    });
+    const edges = this.corners.children[0];
+    if (index === this.focusObstacle && edges) {
+      edges.position.copy(model.position);
+      edges.rotation.copy(model.rotation);
+      edges.scale.copy(model.scale);
+      if (edges instanceof T.LineSegments)
+        edges.material.opacity = ghost ? 0.46 : 1;
     }
     this.dirty = true;
   }
@@ -662,6 +857,11 @@ export class World {
       this.orbit.update();
     }
     this.camera.updateMatrixWorld();
+    if (this.placing && this.cursor) {
+      const ray = new T.Raycaster();
+      ray.setFromCamera(this.cursor, this.camera);
+      this.locate(ray);
+    }
     const distance = this.orbit.getDistance();
     // Recede the haze with the camera so the entire planning area stays legible.
     const canyon = this.cfg.terrain === "canyon";
@@ -766,6 +966,7 @@ export class World {
     cancelAnimationFrame(this.raf);
     this.observer.disconnect();
     this.orbit.dispose();
+    this.snapBalls.dispose();
     clear(this.scene);
     this.sun.shadow.dispose();
     this.renderer.dispose();

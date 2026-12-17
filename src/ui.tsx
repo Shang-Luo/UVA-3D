@@ -143,6 +143,7 @@ export function Num({
   max = 100,
   step = 0.1,
   unit = "m",
+  rejectInvalid = false,
 }: {
   label: string;
   n: number;
@@ -151,6 +152,7 @@ export function Num({
   max?: number;
   step?: number;
   unit?: string;
+  rejectInvalid?: boolean;
 }) {
   return (
     <label className="num">
@@ -164,7 +166,12 @@ export function Num({
           max={max}
           step={step}
           onBlur={(e) => {
-            const v = Math.max(min, Math.min(max, +e.target.value));
+            const input = e.target.valueAsNumber;
+            const v =
+              rejectInvalid &&
+              (!Number.isFinite(input) || input < min || input > max)
+                ? n
+                : Math.max(min, Math.min(max, +e.target.value));
             e.target.value = String(v);
             set(v);
           }}
@@ -196,6 +203,7 @@ export function Position({
       {v.slice(0, ground ? 2 : 3).map((n, i) => (
         <Num
           key={i}
+          rejectInvalid
           label={"XYZ"[i]}
           n={n}
           min={i === 2 ? min : -MAP_HALF}

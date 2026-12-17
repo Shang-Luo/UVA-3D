@@ -1,6 +1,7 @@
 """Continuous sweeps of a compound quadrotor and batched scene ray intersections."""
 
 import math
+from itertools import product
 
 import numpy as np
 
@@ -78,16 +79,94 @@ def sweep(p, v, r, h, rect=None):
     return False
 
 
+_SIGNS = np.array(list(product((-1.0, 1.0), repeat=3)))
+# Edges of the two end boxes plus the eight segments joining their vertices.
+_EDGES = np.array(
+    [(i, i + bit) for i in range(16) for bit in (1, 2, 4, 8) if not i & bit]
+).T
+
+
+def sweep_tilted(corners, p, v, r, h):
+    """Intersect a vertical cylinder with a translating oriented box.
+
+    In the cylinder frame the box sweeps a convex polytope. Clip to the
+    cylinder's height slab, then measure the XY hull against its disk.
+    """
+    xy0 = corners - p
+    pts = np.vstack((xy0, xy0 - v))
+    z = pts[:, 2]
+    if z.min() > h or z.max() < -h:
+        return False
+    projected = pts[abs(z) <= h, :2].tolist()
+    a, b = _EDGES
+    for level in (-h, h):
+        cross = ((z[a] < level) & (z[b] > level)) | ((z[b] < level) & (z[a] > level))
+        start = pts[a[cross]]
+        diff = pts[b[cross]] - start
+        t = (level - start[:, 2]) / diff[:, 2]
+        projected.extend((start[:, :2] + t[:, None] * diff[:, :2]).tolist())
+    xy = sorted(set(map(tuple, projected)))
+    if len(xy) == 1:
+        return math.hypot(*xy[0]) <= r
+
+    def chain(vertices):
+        hull = []
+        for x, y in vertices:
+            while len(hull) >= 2:
+                i, j = hull[-2]
+                k, l = hull[-1]
+                if (k - i) * (y - j) > (l - j) * (x - i):
+                    break
+                hull.pop()
+            hull.append((x, y))
+        return hull[:-1]
+
+    hull = chain(xy) + chain(reversed(xy))
+    inside = len(hull) >= 3
+    for i, (x, y) in enumerate(hull):
+        u, w = hull[i - 1]
+        if u * y - w * x < 0:
+            inside = False
+        dx, dy = x - u, y - w
+        t = min(1, max(0, -(u * dx + w * dy) / max(dx * dx + dy * dy, 1e-24)))
+        if (u + t * dx) ** 2 + (w + t * dy) ** 2 <= r * r:
+            return True
+    return inside
+
+
+def cast_box(origins, directions, center, axes, half):
+    """Oriented box slab intersection in the box's own coordinates."""
+    local = (origins - center) @ axes
+    rays = directions @ axes
+    parallel = np.abs(rays) < 1e-12
+    divisor = np.where(parallel, 1, rays)
+    a, b = (-half - local) / divisor, (half - local) / divisor
+    enter = np.where(parallel, -np.inf, np.minimum(a, b)).max(axis=1)
+    leave = np.where(parallel, np.inf, np.maximum(a, b)).min(axis=1)
+    outside = (parallel & (np.abs(local) > half + 1e-10)).any(axis=1)
+    return enter, leave, ~outside
+
+
 class World:
     def __init__(self, scene):
         self.ids = [d.id for d in scene.drones]
         self.objects = scene.obstacles
-        self.centers = np.array(
-            [(o.x, o.y, o.z + o.h / 2) for o in self.objects]
-        ).reshape(-1, 3)
-        self.half = np.array(
+        self.local_half = np.array(
             [(o.w / 2, (o.w if o.round else o.d) / 2, o.h / 2) for o in self.objects]
         ).reshape(-1, 3)
+        angles = np.array([o.rotation for o in self.objects]).reshape(-1, 3)
+        self.axes = rotation(np.deg2rad(angles))
+        self.turned = np.any(angles != 0, axis=1)
+        # The conservative world bounds also feed the formation planner.
+        self.half = np.einsum("ijk,ik->ij", np.abs(self.axes), self.local_half)
+        self.centers = np.array([(o.x, o.y, o.z) for o in self.objects], float).reshape(
+            -1, 3
+        )
+        self.centers[:, 2] += self.half[:, 2]
+        self.tilted = {
+            j: (_SIGNS * self.local_half[j]) @ self.axes[j].T
+            for j in np.flatnonzero(np.any(angles[:, :2] != 0, axis=1))
+        }
         self.pairs = np.triu_indices(len(self.ids), 1)
 
     def collision(self, old, pos, prev_rot, rot):
@@ -113,10 +192,20 @@ class World:
         for i, j in zip(*np.nonzero(near)):
             p, v = parts(i)
             o = self.objects[j]
+            p = p - self.centers[j]
+            if j in self.tilted:
+                if any(
+                    sweep_tilted(self.tilted[j], p[k], v[k], r, h)
+                    for k, (_, _, _, r, h) in enumerate(PARTS)
+                ):
+                    return self.ids[i], o.id
+                continue
+            if self.turned[j]:
+                p, v = p @ self.axes[j], v @ self.axes[j]
+            w, d, l = self.local_half[j]
             for k, (_, _, _, r, h) in enumerate(PARTS):
-                w, d, l = self.half[j]
                 if sweep(
-                    p[k] - self.centers[j],
+                    p[k],
                     v[k],
                     r + w if o.round else r,
                     h + l,
@@ -161,7 +250,15 @@ class World:
             ty = o.y - y
             t1 = (o.z - z) * invz
             t2 = (o.z + o.h - z) * invz
-            if o.round:
+            if self.turned[j]:
+                enter, leave, hit = cast_box(
+                    origins,
+                    directions,
+                    self.centers[j],
+                    self.axes[j],
+                    self.local_half[j],
+                )
+            elif o.round:
                 b = tx * dx + ty * dy
                 det = b * b - a * (tx * tx + ty * ty - w * w)
                 root = np.sqrt(np.maximum(0, det))
