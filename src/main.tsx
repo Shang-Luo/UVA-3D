@@ -53,6 +53,7 @@ import {
   readLimit,
   type RenderLimit,
 } from "./performance";
+import { WaypointTools, WaypointWheel } from "./WaypointTools";
 import { World, portrait } from "./world";
 import {
   MAP_HALF,
@@ -358,6 +359,9 @@ function App() {
   const [mode, setMode] = useState<Mode>("sim"),
     [selected, select] = useState(0),
     [index, setIndex] = useState(0);
+  const [routeDraft, setRouteDraft] = useState<Scene>();
+  const [snap, setSnap] = useState(false);
+  const routeScene = routeDraft ?? cfg;
   const [tool, pick] = useState<Kind | null>(null),
     [view, setView] = useState<Cam>("orbit");
   const [menu, setMenu] = useState(""),
@@ -388,7 +392,7 @@ function App() {
   const drone = cfg?.drones[i],
     d = frame?.drones[i];
   const layers = w?.layers;
-  const lastWaypoint = cfg?.waypoints.at(-1);
+  const lastWaypoint = routeScene?.waypoints.at(-1);
   const lastPosition = lastWaypoint && waypoint(lastWaypoint).position;
   const algo =
     cfg?.algorithm === "beacon"
@@ -417,9 +421,10 @@ function App() {
   function go(m: Mode) {
     if (m !== mode && m !== "sim") {
       client.pause();
-      setIndex(0);
+      setIndex(m === "route" ? -1 : 0);
       panel("left");
     } else panel("");
+    if (mode !== m) setRouteDraft(undefined);
     setMode(m);
     setMenu("");
     pick(null);
@@ -518,6 +523,7 @@ function App() {
       engine.meter.reset(performance.now(), 0);
       setRates({ fps: 0, steps: 0 });
       engine.setScene(s);
+      setRouteDraft(undefined);
       setCfg(s);
       if (initial) {
         log("已加载" + terrains[s.terrain]);
@@ -567,8 +573,11 @@ function App() {
     w.edit = (n, p) => {
       if (n >= 0) {
         setIndex(n);
-        panel("right");
-        if (mode === "sim") setMode("route");
+        panel(mode === "map" ? "right" : "");
+        if (mode === "sim") {
+          client.pause();
+          setMode("route");
+        }
         return;
       }
       if (!p) return;
@@ -595,13 +604,21 @@ function App() {
       } else if (mode === "route") addWaypoint(p);
     };
     w.dirty = true;
-  }, [cfg, mode, index, i, tool]);
+  }, [cfg, mode, index, i, tool, routeScene]);
+  useEffect(() => {
+    if (w && cfg)
+      w.previewRoute(
+        mode === "route" && routeDraft ? routeDraft.waypoints : cfg.waypoints,
+        mode === "route" ? index : -1,
+      );
+  }, [w, cfg, mode, index, routeDraft]);
   useEffect(() => {
     client.watch(drone?.id ?? "", sensor || (layers?.cloud ? "lidar" : ""));
   }, [i, sensor, layers?.cloud, cfg]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (mode === "route" && !modal && !menu && !side) setIndex(-1);
         close();
         setMenu("");
         panel("");
@@ -629,8 +646,8 @@ function App() {
   });
   function addWaypoint(p: number[]) {
     p = p.map((x) => Math.max(-MAP_HALF, Math.min(x, MAP_HALF)));
-    if (!cfg) return;
-    if (cfg.waypoints.length >= 60) {
+    if (!routeScene) return;
+    if (routeScene.waypoints.length >= 60) {
       show("最多 60 个任务航点");
       return;
     }
@@ -638,15 +655,15 @@ function App() {
       p[0],
       p[1],
       lastPosition?.[2] ||
-        (cfg.algorithm === "beacon" ? cfg.drones[0].start[2] : 5),
+        (routeScene.algorithm === "beacon" ? routeScene.drones[0].start[2] : 5),
     ];
-    setIndex(cfg.waypoints.length);
+    setIndex(routeScene.waypoints.length);
     apply(
       {
-        ...cfg,
+        ...routeScene,
         waypoints: [
-          ...cfg.waypoints,
-          cfg.algorithm === "beacon" ? waypoint(position) : position,
+          ...routeScene.waypoints,
+          routeScene.algorithm === "beacon" ? waypoint(position) : position,
         ],
       },
       "已添加任务航点",
@@ -894,9 +911,12 @@ function App() {
           )}
           {loaded && mode === "route" && (
             <RouteList
-              cfg={cfg}
+              cfg={routeScene!}
               index={index}
-              select={setIndex}
+              select={(n) => {
+                setIndex(n);
+                panel("");
+              }}
               add={() => addWaypoint([0, Number((lastPosition?.[1] ?? 0) + 2)])}
             />
           )}
@@ -913,6 +933,17 @@ function App() {
             <div className="loading">{error || "正在初始化三维仿真…"}</div>
           ) : (
             <>
+              {mode === "route" && routeScene?.waypoints[index] && (
+                <WaypointTools
+                  key={index}
+                  world={w}
+                  scene={routeScene}
+                  index={index}
+                  snap={snap}
+                  preview={setRouteDraft}
+                  save={(s) => apply(s, "已移动航点 " + (index + 1))}
+                />
+              )}
               <div className="hudTop">
                 <button
                   className="hud mobile"
@@ -1013,7 +1044,9 @@ function App() {
                     ? tool
                       ? "点击地面放置" + kinds[tool]
                       : "选择障碍物进行编辑"
-                    : "点击地面添加航点"}
+                    : routeScene?.waypoints[index]
+                      ? "拖动箭头调整航点"
+                      : "点击地面添加航点"}
                   <button onClick={() => go("sim")}>完成</button>
                 </div>
               )}
@@ -1127,6 +1160,12 @@ function App() {
             </>
           )}
         </main>
+        {loaded &&
+          !menu &&
+          mode === "route" &&
+          routeScene?.waypoints[index] && (
+            <WaypointWheel snap={snap} toggle={() => setSnap((v) => !v)} />
+          )}
         <aside className="right">
           {loaded && mode === "sim" && (
             <>
@@ -1230,9 +1269,10 @@ function App() {
           )}
           {loaded && mode === "route" && (
             <RouteDetails
-              key={index + "-" + JSON.stringify(cfg.waypoints)}
+              key={index}
               i={index}
-              cfg={cfg}
+              cfg={routeScene!}
+              set={setRouteDraft}
               save={(s, j) => {
                 apply(s, "已更新任务航线");
                 setIndex(j);

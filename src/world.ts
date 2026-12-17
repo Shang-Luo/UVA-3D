@@ -51,6 +51,17 @@ function line(
   if (dashed) l.computeLineDistances();
   return l;
 }
+function updateLine(line: T.Line, points: T.Vector3[]) {
+  const { position, lineDistance } = line.geometry.attributes;
+  let distance = 0;
+  points.forEach((p, i) => {
+    if (i) distance += points[i - 1].distanceTo(p);
+    position.setXYZ(i, p.x, p.y, p.z);
+    lineDistance.setX(i, distance);
+  });
+  position.needsUpdate = lineDistance.needsUpdate = true;
+  line.geometry.computeBoundingSphere();
+}
 function ring(
   radius: number,
   thickness: number,
@@ -118,6 +129,15 @@ export class World {
   vehicles: T.Group[] = [];
   tags: HTMLElement[] = [];
   routeTags: HTMLElement[] = [];
+  private routePoints: Scene["waypoints"] = [];
+  private routeMarkers: {
+    stem: T.Line;
+    circle: T.Mesh<T.RingGeometry, T.MeshBasicMaterial>;
+    fill: T.Mesh;
+  }[] = [];
+  private routePath?: T.Line;
+  projectSelection?: () => void;
+  axisDragging = false;
   route = new T.Group();
   planned = new T.Group();
   private planKey = "";
@@ -281,7 +301,15 @@ export class World {
         ),
         this.camera,
       );
-      if (this.mode !== "route") {
+      if (this.mode === "route") {
+        const hit = rc
+          .intersectObjects(this.route.children, false)
+          .find((h) => h.object.userData.waypoint !== undefined);
+        if (hit) {
+          this.edit(hit.object.userData.waypoint);
+          return;
+        }
+      } else {
         const elements = this.mode === "map" ? this.objects : this.vehicles;
         const hit = rc.intersectObjects(elements, true)[0];
         if (hit) {
@@ -306,8 +334,10 @@ export class World {
     this.changeView("orbit");
     const draw = (now: number) => {
       this.raf = requestAnimationFrame(draw);
-      this.keys.update();
-      this.orbit.update();
+      if (!this.axisDragging) {
+        this.keys.update();
+        this.orbit.update();
+      }
       if (!this.dirty || !this.frame || !this.pacer.allow(now)) return;
       this.dirty = false;
       this.render();
@@ -449,40 +479,20 @@ export class World {
     this.clock = -1;
     clear(this.trailObjects);
     clear(this.route);
-    cfg.waypoints.forEach((entry, i) => {
-      const { position: w, kind, radius } = waypoint(entry);
-      const landing = kind === "land";
-      const p = xyz(w);
+    this.routePath = undefined;
+    this.routePoints = [];
+    this.routeMarkers = cfg.waypoints.map((_, i) => {
       const el = document.createElement("button");
       this.tagLayer.append(el);
       el.className = "routeTag";
-      el.textContent = (landing ? "↓ " : "") + String(i + 1).padStart(2, "0");
-      if (landing) el.classList.add("landing");
-      if (cfg.algorithm === "beacon")
-        el.title = (landing ? "降落点" : "中途点") + " · 半径 " + radius + " m";
       el.onclick = () => this.edit(i);
       this.routeTags.push(el);
-      this.route.add(
-        line([p, new T.Vector3(w[0], 0.01, -w[1])], 0xffffff, true),
-      );
-      const size = cfg.algorithm === "beacon" ? radius : 0.45;
-      const circle = ring(
-        size,
-        Math.min(size * 0.3, 0.09),
-        0.03,
-        landing ? 0x33fdd0 : 0xffb436,
-      );
-      circle.position.set(
-        w[0],
-        (cfg.algorithm === "beacon" ? w[2] : 0) + 0.03,
-        -w[1],
-      );
-      if (landing) {
-        const fill = ring(size, size, 0.03, 0x33fdd0, 0.2);
-        fill.position.copy(circle.position);
-        this.route.add(fill);
-      }
-      this.route.add(circle);
+      const stem = line([new T.Vector3(), new T.Vector3()], 0xffffff, true);
+      const circle = ring(1, 0.12, 0.03, 0xffb436);
+      const fill = ring(1, 1, 0.03, 0x33fdd0, 0.2);
+      circle.userData.waypoint = fill.userData.waypoint = i;
+      this.route.add(stem, circle, fill);
+      return { stem, circle, fill };
     });
     if (cfg.waypoints.length && cfg.algorithm !== "beacon") {
       const pts = [
@@ -490,11 +500,54 @@ export class World {
         ...cfg.waypoints.map((w) => waypoint(w).position),
       ].map(xyz);
       if (cfg.loop) pts.push(pts[1]);
-      this.route.add(
-        line(pts, cfg.terrain === "slalom" ? 0xffb23b : 0xfff6cf, true, false),
+      this.routePath = line(
+        pts,
+        cfg.terrain === "slalom" ? 0xffb23b : 0xfff6cf,
+        true,
+        false,
       );
+      this.route.add(this.routePath);
     }
+    this.previewRoute(cfg.waypoints, -1);
     this.selectObject(-1);
+    this.dirty = true;
+  }
+  // During a drag only the route overlay changes. Send the scene to the
+  // simulation once on release, without rebuilding meshes on pointermove.
+  previewRoute(points: Scene["waypoints"], selected: number) {
+    if (points.length !== this.routeMarkers.length) return;
+    let moved = false;
+    const beacon = this.cfg.algorithm === "beacon";
+    points.forEach((entry, i) => {
+      const el = this.routeTags[i];
+      el.classList.toggle("selectedPoint", selected === i);
+      if (entry === this.routePoints[i]) return;
+      moved = true;
+      const { position: w, kind, radius } = waypoint(entry);
+      const landing = kind === "land";
+      el.textContent = (landing ? "↓ " : "") + String(i + 1).padStart(2, "0");
+      el.classList.toggle("landing", landing);
+      if (beacon)
+        el.title = (landing ? "降落点" : "中途点") + " · 半径 " + radius + " m";
+      const { circle, fill, stem } = this.routeMarkers[i];
+      const size = beacon ? radius : 0.45;
+      circle.position.set(w[0], (beacon ? w[2] : 0) + 0.03, -w[1]);
+      circle.material.color.setHex(landing ? 0x33fdd0 : 0xffb436);
+      circle.scale.setScalar(size);
+      fill.visible = landing;
+      fill.position.copy(circle.position);
+      fill.scale.setScalar(size);
+      updateLine(stem, [xyz(w), new T.Vector3(w[0], 0.01, -w[1])]);
+    });
+    if (moved && this.routePath) {
+      const pts = [
+        xyz(this.cfg.drones[0].start),
+        ...points.map((w) => xyz(waypoint(w).position)),
+      ];
+      if (this.cfg.loop) pts.push(pts[1]);
+      updateLine(this.routePath, pts);
+    }
+    this.routePoints = points;
     this.dirty = true;
   }
   selectObject(i: number) {
@@ -677,12 +730,13 @@ export class World {
       );
     });
     this.routeTags.forEach((el, i) => {
-      const point = xyz(waypoint(this.cfg.waypoints[i]).position);
+      const point = xyz(waypoint(this.routePoints[i]).position);
       const occupied =
         this.mode !== "route" &&
         this.vehicles.some((v) => v.position.distanceToSquared(point) < 0.81);
       place(el, point, this.route.visible && this.mode !== "map" && !occupied);
     });
+    this.projectSelection?.();
     const compass = this.host.parentElement?.querySelector(
       ".compass",
     ) as HTMLElement;

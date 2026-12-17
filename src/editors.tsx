@@ -193,7 +193,8 @@ export function RouteList({
         </button>
       </div>
       <p>
-        点击地面添加航点。
+        点击地面添加航点，选中后拖动箭头调整位置。右上角网格按钮可开启 2
+        米吸附。
         {cfg.algorithm === "beacon"
           ? "中途点进入半径后切换。降落点落稳 1 秒，有后续航点时自动起飞。"
           : "编队以领机为基准保持初始间距。"}
@@ -222,15 +223,16 @@ export function RouteList({
   );
 }
 export function RouteDetails({
-  cfg,
+  cfg: s,
+  set,
   i,
   save,
 }: {
   cfg: Scene;
+  set: (s: Scene) => void;
   i: number;
   save: (cfg: Scene, i: number) => void;
 }) {
-  const [s, set] = useState(cfg);
   const w = s.waypoints[i];
   const solo = s.algorithm === "beacon";
   const info = w && waypoint(w);
@@ -256,6 +258,7 @@ export function RouteDetails({
   return (
     <section className="pad scroll">
       <h2>航线设置</h2>
+      {!w && <p>点击场景中的航点编号或左侧列表，选择要编辑的航点。</p>}
       {w && (
         <>
           <h4>航点 {i + 1} · 位置</h4>

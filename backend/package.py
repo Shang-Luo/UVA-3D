@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PATTERNS = (
     "README.md",
     "docs/beacon.png",
+    "docs/waypoint-tools.png",
     "LICENSE",
     "backend/dimensions.json",
     "requirements.txt",
