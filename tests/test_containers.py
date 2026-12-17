@@ -87,3 +87,48 @@ class ContainerTests(unittest.TestCase):
         for angles in ((0, 0), (float("inf"), 0, 0)):
             with self.assertRaises(ValidationError):
                 Obstacle(**item, rotation=angles)
+
+    def test_flipped_column_and_rock(self):
+        for kind in ("column", "rock"):
+            for axis, angles in ((0, (0, 90, 0)), (1, (-90, 0, 0))):
+                scene = fixture(angles)
+                obj = scene.obstacles[0]
+                obj.kind, obj.w, obj.d, obj.h = kind, 2, 2, 6
+                w = World(Scene.model_validate_json(scene.model_dump_json()))
+                side = 1 - axis
+                half = np.ones(3)
+                half[axis] = 3
+                np.testing.assert_allclose(w.half[0], half)
+                center = np.array([0, 0, 3.0])
+                np.testing.assert_allclose(w.centers[0], center)
+                axial, lateral = np.eye(3)[axis], np.eye(3)[side]
+                self.assertAlmostEqual(cast(w, center - axial * 5, axial)[0], 2)
+                self.assertAlmostEqual(cast(w, center - lateral * 5, lateral)[0], 4)
+                self.assertEqual(
+                    cast(w, center - axial * 5 + lateral * 0.8 + [0, 0, 0.8], axial)[1],
+                    -1,
+                )
+                self.assertIsNone(contact(w, center + lateral * 1.4 + [0, 0, 0.98]))
+                self.assertIsNotNone(contact(w, center + 2.9 * axial))
+                self.assertIsNotNone(
+                    contact(w, center - lateral * 8, center + lateral * 8)
+                )
+                self.assertIsNone(
+                    contact(
+                        w,
+                        center - lateral * 8 + [0, 0, 1.3],
+                        center + lateral * 8 + [0, 0, 1.3],
+                    )
+                )
+
+    def test_flipped_box_bounds_and_sensor(self):
+        scene = fixture((0, 90, 0))
+        scene.obstacles[0].kind = "box"
+        w = World(Scene.model_validate_json(scene.model_dump_json()))
+        np.testing.assert_allclose(w.half[0], (1, 1, 3))
+        self.assertAlmostEqual(cast(w, (0, 0, 10), (0, 0, -1))[0], 2)
+        self.assertIsNotNone(contact(w, (0, 0, 7.9)))
+        self.assertIsNone(contact(w, (2, 0, 4)))
+        scene.obstacles[0].rotation = (0, 15, 0)
+        with self.assertRaises(ValidationError):
+            Scene.model_validate_json(scene.model_dump_json())

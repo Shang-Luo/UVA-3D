@@ -54,7 +54,6 @@ import {
   readLimit,
   type RenderLimit,
 } from "./performance";
-import { newObstacle } from "./placement";
 import { TransformTools, ToolWheel, type ToolMode } from "./WaypointTools";
 import { World, portrait } from "./world";
 import {
@@ -620,15 +619,17 @@ function App() {
           show("最多 100 个障碍物");
           return;
         }
-        const obstacles = [
-          ...cfg.obstacles,
-          newObstacle(cfg.obstacles, tool, [p[0], p[1], p[2] ?? 0]),
-        ];
+        const obstacles = [...cfg.obstacles, w.placementAt(p)];
         chooseTransform("translate");
         pick(null);
         setIndex(obstacles.length - 1);
         apply({ ...cfg, obstacles }, "已添加" + kinds[tool]);
-      } else if (mode === "route") addWaypoint(p);
+      } else if (mode === "route") {
+        if (routeScene?.waypoints[index]) {
+          setIndex(-1);
+          panel("");
+        } else addWaypoint(p);
+      }
     };
     w.dirty = true;
   }, [cfg, mode, index, i, tool, routeScene]);
@@ -651,6 +652,25 @@ function App() {
     client.watch(drone?.id ?? "", sensor || (layers?.cloud ? "lidar" : ""));
   }, [i, sensor, layers?.cloud, cfg]);
   useEffect(() => {
+    const flip = (e: KeyboardEvent) => {
+      if (
+        !placing ||
+        modal ||
+        sensor ||
+        menu ||
+        e.isComposing ||
+        e.altKey ||
+        e.metaKey ||
+        !(e.ctrlKey || e.shiftKey) ||
+        !/^Key[WASD]$/.test(e.code) ||
+        (e.target instanceof HTMLElement &&
+          (e.target.isContentEditable ||
+            e.target.matches("input,textarea,select,[role=textbox]")))
+      )
+        return;
+      e.preventDefault();
+      if (!e.repeat) w?.flipPlacement(e.code);
+    };
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (mode !== "sim" && !modal && !menu && !side) {
@@ -675,9 +695,11 @@ function App() {
     const away = (e: MouseEvent) => {
       if (!(e.target as Element).closest(".anchor")) setMenu("");
     };
+    window.addEventListener("keydown", flip, true);
     window.addEventListener("keydown", key);
     window.addEventListener("mousedown", away);
     return () => {
+      window.removeEventListener("keydown", flip, true);
       window.removeEventListener("keydown", key);
       window.removeEventListener("mousedown", away);
     };
@@ -1110,7 +1132,7 @@ function App() {
                           ? "单击确认放置" + kinds[tool]
                           : "选择障碍物进行编辑"
                     : routeScene?.waypoints[index]
-                      ? "拖动箭头调整航点"
+                      ? "拖动箭头调整，点地面取消选中"
                       : "点击地面添加航点"}
                   <button onClick={() => go("sim")}>完成</button>
                 </div>

@@ -1,6 +1,12 @@
 import * as T from "three";
-import { modelAnchors, newObstacle, placement } from "./placement";
-import { placeContainer } from "./container";
+import {
+  flipRotation,
+  modelTargets,
+  newObstacle,
+  visiblePlacement,
+} from "./placement";
+import { placeObstacle } from "./container";
+import { RotationRings } from "./rotation-rings";
 import { PointMap } from "./pointmap";
 import { CameraKeys } from "./navigation";
 import { FramePacer, RateMeter } from "./performance";
@@ -139,6 +145,7 @@ export class World {
     fill: T.Mesh;
   }[] = [];
   private routePath?: T.Line;
+  rotationRings = new RotationRings();
   projectSelection?: () => void;
   axisDragging = false;
   route = new T.Group();
@@ -205,11 +212,13 @@ export class World {
       fog: false,
       transparent: true,
     }),
-    100 * 8 + 121,
+    100 * (8 + 6) + 121,
   );
   private placing: Scene["obstacles"][number] | null = null;
   private groundSnap = false;
-  private anchors: V[] = [];
+  private targets = modelTargets([]);
+  private guides = new T.Group();
+  private solids: T.Mesh[] = [];
   private cursor?: T.Vector2;
   private placementNote = document.createElement("div");
 
@@ -233,7 +242,7 @@ export class World {
     this.snapBalls.frustumCulled = false;
     this.snapBalls.renderOrder = 100;
     this.snapBalls.count = 0;
-    this.scene.add(this.preview, this.snapBalls);
+    this.scene.add(this.preview, this.snapBalls, this.guides);
     this.placementNote.className = "placementNote hud";
     this.placementNote.hidden = true;
     host.append(this.placementNote);
@@ -397,8 +406,22 @@ export class World {
   }
   setPlacement(kind: Kind | null, ground: boolean, models: boolean) {
     this.groundSnap = ground;
-    this.anchors =
-      models && kind ? this.cfg.obstacles.flatMap(modelAnchors) : [];
+    this.targets = modelTargets(models && kind ? this.cfg.obstacles : []);
+    this.solids = [];
+    if (kind && (models || ground)) {
+      this.root.traverseVisible((obj) => {
+        if (
+          !(obj instanceof T.Mesh) ||
+          obj === this.plane ||
+          !obj.material.visible ||
+          !obj.material.depthWrite ||
+          (obj.material.transparent && obj.material.opacity < 1)
+        )
+          return;
+        if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+        this.solids.push(obj);
+      });
+    }
     const draft = kind ? newObstacle(this.cfg.obstacles, kind) : null;
     if (this.placing?.kind !== draft?.kind || this.placing?.id !== draft?.id) {
       this.hidePlacement();
@@ -419,7 +442,21 @@ export class World {
     }
     this.dirty = true;
   }
+  flipPlacement(code: string) {
+    if (!this.placing) return;
+    this.placing.rotation = flipRotation(
+      this.placing,
+      code,
+      this.orbit.getAzimuthalAngle(),
+    );
+    placeObstacle(this.preview.children[0], this.placing);
+    this.dirty = true;
+  }
+  placementAt([x, y, z = 0]: number[]) {
+    return { ...this.placing!, x, y, z };
+  }
   private hidePlacement() {
+    this.guides.visible = false;
     this.preview.visible = false;
     this.snapBalls.count = 0;
     this.placementNote.hidden = true;
@@ -427,34 +464,62 @@ export class World {
   private locate(rc: T.Raycaster): V | undefined {
     this.hidePlacement();
     const floor = rc.ray.intersectPlane(new T.Plane(UP, 0), new T.Vector3());
-    const hit = this.anchors.length
+    this.root.updateMatrixWorld();
+    const hit = this.targets.anchors.length
       ? rc.intersectObjects(this.objects, true)[0]?.point
       : undefined;
     const p = hit ?? floor;
     if (!p || Math.max(Math.abs(p.x), Math.abs(p.z)) > MAP_HALF) return;
-    const { nearby, selected: nearest } = placement(
+    const { clientWidth: width, clientHeight: height } = this.host;
+    const { nearby, selected, faces } = visiblePlacement(
       [p.x, -p.z, p.y],
       this.groundSnap,
-      this.anchors,
+      this.targets,
+      this.camera,
+      this.solids,
+      width,
+      height,
     );
-    // A directly pointed-at blue marker takes priority over the adjacent
-    // surface. This also lets the user pick a far-side corner through a face.
-    let selected = nearest;
-    let closest = 6;
-    for (const anchor of nearby) {
-      const pos = xyz(anchor);
-      const depth = pos.distanceTo(this.camera.position);
-      if (pos.sub(rc.ray.origin).dot(rc.ray.direction) <= 0) continue;
-      const pixels =
-        (rc.ray.distanceToPoint(xyz(anchor)) *
-          this.host.clientHeight *
-          this.camera.projectionMatrix.elements[5]) /
-        (2 * depth);
-      if (pixels < closest) {
-        closest = pixels;
-        selected = anchor;
+    this.guides.visible = faces.length > 0;
+    let count = 0;
+    for (const { center, corners } of faces) {
+      const a = xyz(center);
+      for (const corner of corners) {
+        const b = xyz(corner);
+        if (count === this.guides.children.length) {
+          const guide = new Line2(
+            new LineGeometry().setPositions([0, 0, 0, 0, 1, 0]),
+            new LineMaterial({
+              color: 0x96eaff,
+              linewidth: 1.8,
+              dashed: true,
+              dashSize: 6,
+              gapSize: 4,
+              transparent: true,
+              depthWrite: false,
+              fog: false,
+            }),
+          );
+          guide.computeLineDistances();
+          guide.renderOrder = 99;
+          this.guides.add(guide);
+        }
+        const guide = this.guides.children[count++] as Line2;
+        guide.visible = true;
+        const delta = b.clone().sub(a);
+        guide.position.copy(a);
+        guide.scale.y = delta.length();
+        guide.quaternion.setFromUnitVectors(UP, delta.normalize());
+        const screen = a
+          .clone()
+          .project(this.camera)
+          .sub(b.clone().project(this.camera));
+        const pixels = Math.hypot(screen.x * width, screen.y * height) / 2;
+        guide.material.dashScale = Math.max(1, pixels);
       }
     }
+    for (; count < this.guides.children.length; count++)
+      this.guides.children[count].visible = false;
     if (
       !selected &&
       (!floor || Math.max(Math.abs(floor.x), Math.abs(floor.z)) > MAP_HALF)
@@ -467,20 +532,24 @@ export class World {
     ];
     const matrix = new T.Matrix4();
     const color = new T.Color();
-    nearby.forEach((candidate, i) => {
+    const markers = [...nearby, ...faces.map((f) => f.center)];
+    markers.forEach((candidate, i) => {
+      const face = i >= nearby.length;
       const pos = xyz(candidate);
       const size =
         (this.camera.position.distanceTo(pos) *
-          (candidate === selected ? 15 : 9)) /
+          (candidate === selected ? 15 : face ? 12 : 9)) /
         (this.host.clientHeight * this.camera.projectionMatrix.elements[5]);
       matrix.makeScale(size, size, size).setPosition(pos);
       this.snapBalls.setMatrixAt(i, matrix);
       this.snapBalls.setColorAt(
         i,
-        color.set(candidate === selected ? 0x63ecff : 0x187cff),
+        color.set(
+          face ? 0x9eeaff : candidate === selected ? 0x63ecff : 0x187cff,
+        ),
       );
     });
-    this.snapBalls.count = nearby.length;
+    this.snapBalls.count = markers.length;
     this.snapBalls.instanceMatrix.needsUpdate = true;
     if (this.snapBalls.instanceColor)
       this.snapBalls.instanceColor.needsUpdate = true;
@@ -488,7 +557,11 @@ export class World {
     this.preview.position.set(result[0], result[2], -result[1]);
     this.placementNote.hidden = false;
     this.placementNote.textContent =
-      (selected ? "已吸附  " : "预览  ") +
+      (faces.some((f) => f.center === selected)
+        ? "面中心  "
+        : selected
+          ? "已吸附  "
+          : "预览  ") +
       result.map((n, i) => "XYZ"[i] + " " + n.toFixed(2)).join("   ") +
       " m";
     return result;
@@ -735,7 +808,7 @@ export class World {
   ) {
     const model = this.objects[index];
     if (!model || this.cfg.obstacles[index]?.kind !== "container") return;
-    placeContainer(model, object);
+    placeObstacle(model, object);
     model.traverse((child) => {
       if (!(child instanceof T.Mesh)) return;
       const material = child.material;
@@ -956,6 +1029,11 @@ export class World {
       this.scene.fog = null;
     }
     this.renderer.render(this.scene, this.camera);
+    this.rotationRings.render(
+      this.renderer,
+      this.camera,
+      this.host.clientHeight,
+    );
     if (mapping) {
       for (const obj of hidden) obj.visible = true;
       this.scene.background = background;
@@ -967,6 +1045,7 @@ export class World {
     this.observer.disconnect();
     this.orbit.dispose();
     this.snapBalls.dispose();
+    clear(this.rotationRings.scene);
     clear(this.scene);
     this.sun.shadow.dispose();
     this.renderer.dispose();

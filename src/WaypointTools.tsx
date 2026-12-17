@@ -18,9 +18,10 @@ import {
   planes,
   projectRings,
   ringAngle,
+  pickRing,
   turn,
   wrap,
-  type Point2,
+  type RingPoint,
 } from "./container";
 import { waypoint, type Scene, type V } from "./types";
 import type { World } from "./world";
@@ -36,7 +37,7 @@ type Drag = {
   snap: boolean;
   input:
     | { kind: "move"; handle: Handle }
-    | { kind: "turn"; ring: Point2[]; angle: number; delta: number };
+    | { kind: "turn"; ring: RingPoint[]; angle: number; delta: number };
 };
 function target(scene: Scene, mode: Mode, index: number) {
   if (mode === "waypoint") return waypoint(scene.waypoints[index]);
@@ -64,11 +65,22 @@ export function TransformTools({
   const root = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const [active, setActive] = useState(-1);
+  const [hover, setHover] = useState(-1);
   const point = target(scene, mode, index);
   const handles = useRef<Handle[]>([]);
-  const rings = useRef<Point2[][]>([]);
+  const rings = useRef<RingPoint[][]>([]);
   const rotating = mode === "rotate";
   const object = scene.obstacles[index];
+  useLayoutEffect(() => {
+    if (!rotating) return;
+    world.rotationRings.object = object;
+    world.rotationRings.highlight = active >= 0 ? active : hover;
+    world.dirty = true;
+    return () => {
+      world.rotationRings.object = undefined;
+      world.dirty = true;
+    };
+  }, [world, object, rotating, active, hover]);
   const waypointPosition = mode === "waypoint" ? point.position : undefined;
 
   useLayoutEffect(() => {
@@ -144,14 +156,27 @@ export function TransformTools({
     };
   }, [world, preview]);
 
-  function angleAt(e: PointerEvent, ring: Point2[], last?: number) {
+  function angleAt(e: PointerEvent, ring: RingPoint[], last?: number) {
     const rect = world.host.getBoundingClientRect();
     return ringAngle(ring, e.clientX - rect.left, e.clientY - rect.top, last);
+  }
+  function hitAxis(e: PointerEvent) {
+    const rect = world.host.getBoundingClientRect();
+    const x = e.clientX - rect.left,
+      y = e.clientY - rect.top;
+    return (
+      world.rotationRings.pick(
+        world.camera,
+        (2 * x) / rect.width - 1,
+        1 - (2 * y) / rect.height,
+      ) ?? pickRing(rings.current, x, y)
+    );
   }
   function start(e: PointerEvent, axis: number) {
     if (e.button !== 0 || drag.current) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
+    if (rotating) axis = hitAxis(e);
     const ring = rings.current[axis];
     drag.current = {
       pointer: e.pointerId,
@@ -239,13 +264,16 @@ export function TransformTools({
               className={"axis" + AXES[i]}
               data-dragging={active === i}
             >
-              <path className="ringEdge" />
-              <path className="ringLine" />
               <path
                 className="ringHit"
                 data-plane={plane}
                 aria-label={plane + " 平面绕 " + AXES[i] + " 轴旋转"}
                 {...events(i)}
+                onPointerEnter={(e) => setHover(hitAxis(e))}
+                onPointerMove={(e) =>
+                  drag.current ? move(e) : setHover(hitAxis(e))
+                }
+                onPointerLeave={() => setHover(-1)}
               />
             </g>
           ))}

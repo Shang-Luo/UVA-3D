@@ -1,5 +1,5 @@
 import * as T from "three";
-import { placeContainer } from "./container.ts";
+import { placeObstacle } from "./container.ts";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {
@@ -94,6 +94,7 @@ function bake(g: G, flat = false) {
     mergeGeometries(list),
     new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }),
   );
+  if (flat) indexDressing(mesh, list);
   mesh.castShadow = mesh.receiveShadow = true;
   return mesh;
 }
@@ -511,7 +512,7 @@ export function obstacle(o: Obstacle) {
       base.scale.set(1 / size.x, 1 / size.y, 1 / size.z);
       const pivot = new T.Group();
       pivot.add(base);
-      placeContainer(pivot, o);
+      placeObstacle(pivot, o);
       return pivot;
     }
     base.scale.set(
@@ -522,8 +523,70 @@ export function obstacle(o: Obstacle) {
     m.position.set(-center.x, -bounds.min.y, -center.z);
     base.add(m);
   }
-  base.position.set(o.x, o.z, -o.y);
-  return base;
+  const pivot = new T.Group();
+  base.position.y = -h / 2;
+  pivot.add(base);
+  placeObstacle(pivot, o);
+  return pivot;
+}
+
+// Retain each plant/rock's bounds in a spatial tree when baking the terrain.
+// This lets placement rays skip distant triangles without extra draw calls.
+function indexDressing(mesh: T.Mesh, parts: T.BufferGeometry[]) {
+  const geometry = mesh.geometry;
+  type Node = {
+    bounds: T.Box3;
+    start: number;
+    count: number;
+    children?: Node[];
+  };
+  let offset = 0;
+  const leaves = parts.map((part) => {
+    part.computeBoundingBox();
+    const count = part.attributes.position.count;
+    const leaf = { bounds: part.boundingBox!, start: offset, count };
+    offset += count;
+    return leaf;
+  });
+  function split(items: Node[]): Node {
+    if (items.length === 1) return items[0];
+    const bounds = new T.Box3();
+    for (const item of items) bounds.union(item.bounds);
+    const size = bounds.getSize(new T.Vector3());
+    const axis = size.x > size.z ? "x" : "z";
+    items.sort(
+      (a, b) =>
+        a.bounds.min[axis] +
+        a.bounds.max[axis] -
+        b.bounds.min[axis] -
+        b.bounds.max[axis],
+    );
+    const mid = items.length >> 1;
+    return {
+      bounds,
+      start: -1,
+      count: 0,
+      children: [split(items.slice(0, mid)), split(items.slice(mid))],
+    };
+  }
+  const root = split(leaves);
+  const inverse = new T.Matrix4();
+  const ray = new T.Ray();
+  mesh.raycast = (caster, hits) => {
+    ray.copy(caster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
+    const { start, count } = geometry.drawRange;
+    const visit = (node: Node) => {
+      if (!ray.intersectsBox(node.bounds)) return;
+      if (node.children) return node.children.forEach(visit);
+      geometry.setDrawRange(node.start, node.count);
+      T.Mesh.prototype.raycast.call(mesh, caster, hits);
+    };
+    try {
+      visit(root);
+    } finally {
+      geometry.setDrawRange(start, count);
+    }
+  };
 }
 
 export function desert() {

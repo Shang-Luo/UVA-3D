@@ -14,28 +14,24 @@ export function containerPose(o: Obstacle) {
   const [x, y, z] = o.rotation ?? [0, 0, 0];
   const rotation = new Euler(x * DEG, z * DEG, -y * DEG, "YZX");
   const m = new Matrix4().makeRotationFromEuler(rotation).elements;
+  const depth = o.kind === "column" || o.kind === "rock" ? o.w : o.d;
   const extent =
-    (Math.abs(m[1]) * o.w + Math.abs(m[5]) * o.h + Math.abs(m[9]) * o.d) / 2;
+    (Math.abs(m[1]) * o.w + Math.abs(m[5]) * o.h + Math.abs(m[9]) * depth) / 2;
   const center: V = [o.x, o.y, o.z + extent];
   return { rotation, center };
 }
 
-export function placeContainer(g: Object3D, o: Obstacle) {
+export function placeObstacle(g: Object3D, o: Obstacle) {
   const { rotation, center } = containerPose(o);
   g.rotation.copy(rotation);
   g.position.set(center[0], center[2], -center[1]);
-  g.scale.set(o.w, o.h, o.d);
+  if (o.kind === "container") g.scale.set(o.w, o.h, o.d);
 }
 
 export const planes = ["YOZ", "ZOX", "XOY"];
-export type Point2 = [number, number];
+export type RingPoint = [number, number, number];
 const steps = 120;
-export function projectRings(
-  camera: PerspectiveCamera,
-  o: Obstacle,
-  width: number,
-  height: number,
-) {
+export function ringFrames(o: Obstacle) {
   const { center, rotation } = containerPose(o);
   // All three circles fit within the inscribed sphere of the current box.
   const extent = Math.min(o.w, o.h, o.d) * 0.455;
@@ -53,18 +49,42 @@ export function projectRings(
       axis === 0 && Math.abs(Math.cos(rotation.z)) < 0.2
         ? extent * 0.7
         : extent;
-    const ring: Point2[] = [];
+    const basis = [
+      new Vector3(1, 0, 0),
+      new Vector3(0, 0, -1),
+      new Vector3(0, 1, 0),
+    ].map((v) => v.applyEuler(frame));
+    return {
+      origin: new Vector3(center[0], center[2], -center[1]),
+      orientation: new Matrix4().makeBasis(
+        basis[(axis + 1) % 3],
+        basis[(axis + 2) % 3],
+        basis[axis],
+      ),
+      radius,
+    };
+  });
+}
+
+export function projectRings(
+  camera: PerspectiveCamera,
+  o: Obstacle,
+  width: number,
+  height: number,
+) {
+  return ringFrames(o).map(({ origin, orientation, radius }) => {
+    const ring: RingPoint[] = [];
     for (let j = 0; j < steps; j++) {
       const t = (j * 2 * Math.PI) / steps;
-      const p = [0, 0, 0];
-      p[(axis + 1) % 3] += radius * Math.cos(t);
-      p[(axis + 2) % 3] += radius * Math.sin(t);
-      const screen = new Vector3(p[0], p[2], -p[1]).applyEuler(frame);
-      screen.x += center[0];
-      screen.y += center[2];
-      screen.z -= center[1];
-      screen.project(camera);
-      ring.push([((screen.x + 1) * width) / 2, ((1 - screen.y) * height) / 2]);
+      const screen = new Vector3(radius * Math.cos(t), radius * Math.sin(t), 0)
+        .applyMatrix4(orientation)
+        .add(origin)
+        .project(camera);
+      ring.push([
+        ((screen.x + 1) * width) / 2,
+        ((1 - screen.y) * height) / 2,
+        screen.z,
+      ]);
     }
     return ring;
   });
@@ -76,10 +96,11 @@ export function wrap(degrees: number) {
 
 // Project onto individual segments, including edge-on circles. Continuity
 // breaks ties between the front and back halves at grazing camera angles.
-export function ringAngle(ring: Point2[], x: number, y: number, last?: number) {
-  let best = Infinity,
+function sampleRing(ring: RingPoint[], x: number, y: number, last?: number) {
+  let depth = Infinity,
+    best = Infinity,
     angle = 0;
-  ring.forEach(([a, b], i) => {
+  ring.forEach(([a, b, z], i) => {
     const next = ring[(i + 1) % ring.length];
     const u = next[0] - a,
       v = next[1] - b;
@@ -92,12 +113,33 @@ export function ringAngle(ring: Point2[], x: number, y: number, last?: number) {
       (a + t * u - x) ** 2 +
       (b + t * v - y) ** 2 +
       (last === undefined ? 0 : (wrap(candidate - last) * 0.005) ** 2);
-    if (distance < best) {
+    const atDepth = z + t * (next[2] - z);
+    if (
+      distance < best - 1e-8 ||
+      (Math.abs(distance - best) < 1e-8 && atDepth < depth)
+    ) {
+      depth = atDepth;
       angle = candidate;
       best = distance;
     }
   });
-  return angle;
+  return { angle, depth, distance: best };
+}
+
+export function ringAngle(
+  ring: RingPoint[],
+  x: number,
+  y: number,
+  last?: number,
+) {
+  return sampleRing(ring, x, y, last).angle;
+}
+
+// Outside the painted tubes the hit bands still allow a few pixels of
+// tolerance. Use the nearest centreline, resolving ties by camera depth.
+export function pickRing(rings: RingPoint[][], x: number, y: number) {
+  const hits = rings.map((ring, i) => ({ ...sampleRing(ring, x, y), i }));
+  return hits.sort((a, b) => a.distance - b.distance || a.depth - b.depth)[0].i;
 }
 
 export function turn(start: number, delta: number, snap: boolean) {

@@ -2112,21 +2112,6 @@ button.hud.wheelToggle:hover {
   stroke-width: 13;
   touch-action: none;
 }
-.ringEdge {
-  stroke: #071323bc;
-  stroke-width: 5.5;
-}
-.ringLine {
-  stroke: var(--axis-color);
-  stroke-width: 3.3;
-}
-.turnRings g:is(:hover, [data-dragging="true"]) .ringEdge {
-  stroke: #fff;
-  stroke-width: 6.5;
-}
-.turnRings g:is(:hover, [data-dragging="true"]) .ringLine {
-  stroke-width: 4.5;
-}
 .turnRings g[data-dragging="true"] .ringHit {
   cursor: grabbing;
 }

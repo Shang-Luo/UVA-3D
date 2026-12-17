@@ -1,4 +1,11 @@
-import { Vector3 } from "three";
+import {
+  Vector3,
+  Raycaster,
+  Euler,
+  Quaternion,
+  type Object3D,
+  type PerspectiveCamera,
+} from "three";
 import { containerPose } from "./container.ts";
 import {
   MAP_HALF,
@@ -42,7 +49,12 @@ export function modelAnchors(o: Obstacle): V[] {
   return points;
 }
 
-export function placement(cursor: V, ground: boolean, anchors: V[]) {
+export function placement(
+  cursor: V,
+  ground: boolean,
+  anchors: V[],
+  visible: (p: V) => boolean = () => true,
+) {
   const [x, y, z] = cursor;
   const nearby: V[] = [];
   let selected: V | undefined;
@@ -56,7 +68,7 @@ export function placement(cursor: V, ground: boolean, anchors: V[]) {
     )
       return;
     const d = (p[0] - x) ** 2 + (p[1] - y) ** 2 + (p[2] - z) ** 2;
-    if (d > 100 + 1e-8) return;
+    if (d > 100 + 1e-8 || !visible(p)) return;
     nearby.push(p);
     if (d < best) {
       selected = p;
@@ -70,4 +82,117 @@ export function placement(cursor: V, ground: boolean, anchors: V[]) {
         candidate([2 * i, 2 * j, 0]);
   }
   return { nearby, selected };
+}
+
+// The index bits in modelAnchors encode the signs of X, Y and Z respectively.
+type Face = { center: V; corners: V[] };
+export function modelTargets(objects: Obstacle[]) {
+  const anchors: V[] = [],
+    faces: Face[] = [];
+  for (const object of objects) {
+    const points = modelAnchors(object);
+    anchors.push(...points);
+    if (points.length !== 8) continue;
+    for (const bit of [4, 2, 1]) {
+      for (const sign of [0, bit]) {
+        const corners = points.filter((_, i) => (i & bit) === sign);
+        const center = [0, 1, 2].map(
+          (j) => corners.reduce((sum, c) => sum + c[j], 0) / 4,
+        ) as V;
+        faces.push({ center, corners });
+      }
+    }
+  }
+  return { anchors, faces };
+}
+
+// Filter before ranking. A hidden point must never attract the ghost, even
+// when the pointer is directly over its screen projection.
+export function visiblePlacement(
+  cursor: V,
+  ground: boolean,
+  targets: ReturnType<typeof modelTargets>,
+  camera: PerspectiveCamera,
+  solids: Object3D[],
+  width: number,
+  height: number,
+) {
+  const ray = new Raycaster();
+  const pointer = new Vector3(cursor[0], cursor[2], -cursor[1]).project(camera);
+  const distances = new Map<V, number>();
+  const visible = (point: V) => {
+    const pos = new Vector3(point[0], point[2], -point[1]);
+    const screen = pos.clone().project(camera);
+    if (
+      Math.max(Math.abs(screen.x), Math.abs(screen.y), Math.abs(screen.z)) > 1
+    )
+      return false;
+    const delta = pos.sub(camera.position);
+    // Stop just short of the surface so that a corner doesn't hide itself.
+    ray.far = delta.length() - 1e-4;
+    ray.near = camera.near;
+    ray.set(camera.position, delta.normalize());
+    if (solids.some((o) => ray.intersectObject(o, false).length > 0))
+      return false;
+    distances.set(
+      point,
+      Math.hypot(
+        ((screen.x - pointer.x) * width) / 2,
+        ((screen.y - pointer.y) * height) / 2,
+      ),
+    );
+    return true;
+  };
+  const { nearby, selected: nearest } = placement(
+    cursor,
+    ground,
+    targets.anchors,
+    visible,
+  );
+  const faces: Face[] = [];
+  let selected = nearest;
+  let closest = 50;
+  for (const face of targets.faces) {
+    if (!face.corners.every((c) => distances.has(c)) || !visible(face.center))
+      continue;
+    const distance = distances.get(face.center)!;
+    if (distance >= 50) continue;
+    faces.push(face);
+    if (distance < closest) {
+      selected = face.center;
+      closest = distance;
+    }
+  }
+  // An explicitly pointed-at corner or grid intersection takes precedence.
+  closest = Math.min(6, closest);
+  for (const point of nearby) {
+    const distance = distances.get(point)!;
+    if (distance < closest) {
+      closest = distance;
+      selected = point;
+    }
+  }
+  return { nearby, selected, faces };
+}
+
+// Apply a world-space quarter turn towards the nearest camera-relative
+// cardinal direction. Composition matters after the first flip.
+export function flipRotation(o: Obstacle, code: string, azimuth: number): V {
+  const quarter = Math.PI / 2;
+  const direction = new Vector3(
+    Number(code === "KeyD") - Number(code === "KeyA"),
+    0,
+    Number(code === "KeyS") - Number(code === "KeyW"),
+  ).applyAxisAngle(
+    new Vector3(0, 1, 0),
+    Math.round(azimuth / quarter) * quarter,
+  );
+  const axis = new Vector3(direction.z, 0, -direction.x);
+  const q = new Quaternion()
+    .setFromAxisAngle(axis, quarter)
+    .multiply(new Quaternion().setFromEuler(containerPose(o).rotation));
+  const result = new Euler().setFromQuaternion(q, "YZX");
+  return [result.x, -result.z, result.y].map(
+    (n) => Math.round(n / quarter) * 90 || 0,
+  ) as V;
 }

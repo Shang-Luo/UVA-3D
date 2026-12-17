@@ -11,6 +11,7 @@ PATTERNS = (
     "docs/waypoint-tools.png",
     "docs/container-rotation.png",
     "docs/placement.png",
+    "docs/face-snap.png",
     "LICENSE",
     "backend/dimensions.json",
     "requirements.txt",

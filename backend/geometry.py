@@ -134,6 +134,68 @@ def sweep_tilted(corners, p, v, r, h):
     return inside
 
 
+def sweep_crossed(p, v, r, h, axis, radius, length):
+    """Sweep a vertical aircraft part past a horizontal finite cylinder.
+
+    At time t each cylinder has a chord along the shared lateral direction.
+    The two longest admissible chords must overlap. Their separation is
+    convex in t, including the transitions between side and cap contacts.
+    """
+    a, b = clip_z(p[axis], v[axis], length + r)
+    c, d = clip_z(p[2], v[2], radius + h)
+    lo, hi = max(a, c), min(b, d)
+    if lo > hi:
+        return False
+    side = 1 - axis
+
+    def separation(t):
+        dx = max(0, abs(p[axis] + t * v[axis]) - length)
+        dz = max(0, abs(p[2] + t * v[2]) - h)
+        return (
+            abs(p[side] + t * v[side])
+            - math.sqrt(max(0, r * r - dx * dx))
+            - math.sqrt(max(0, radius * radius - dz * dz))
+        )
+
+    if min(separation(lo), separation(hi)) <= 1e-9:
+        return True
+    if not v.any():
+        return False
+    for _ in range(52):
+        left, right = (2 * lo + hi) / 3, (lo + 2 * hi) / 3
+        sl, sr = separation(left), separation(right)
+        if min(sl, sr) <= 1e-9:
+            return True
+        if sl < sr:
+            hi = right
+        else:
+            lo = left
+    return separation((lo + hi) / 2) <= 1e-9
+
+
+def cast_cylinder(origins, directions, center, axis, radius, length):
+    """Ray interval in a finite cylinder aligned with any one world axis."""
+    offset = origins - center
+    u, v = (axis + 1) % 3, (axis + 2) % 3
+    x, y, z = offset[:, u], offset[:, v], offset[:, axis]
+    dx, dy, dz = directions[:, u], directions[:, v], directions[:, axis]
+    a = dx * dx + dy * dy
+    b = x * dx + y * dy
+    c = x * x + y * y - radius * radius
+    det = b * b - a * c
+    root = np.sqrt(np.maximum(0, det))
+    parallel, flat = a < 1e-24, np.abs(dz) < 1e-12
+    denom = np.where(parallel, 1, a)
+    low = np.where(parallel, -np.inf, (-b - root) / denom)
+    high = np.where(parallel, np.inf, (-b + root) / denom)
+    dz = np.where(flat, 1, dz)
+    t1, t2 = (-length - z) / dz, (length - z) / dz
+    enter = np.maximum(low, np.where(flat, -np.inf, np.minimum(t1, t2)))
+    leave = np.minimum(high, np.where(flat, np.inf, np.maximum(t1, t2)))
+    hit = np.where(parallel, c <= 0, det >= 0) & (~flat | (np.abs(z) <= length))
+    return enter, leave, hit
+
+
 def cast_box(origins, directions, center, axes, half):
     """Oriented box slab intersection in the box's own coordinates."""
     local = (origins - center) @ axes
@@ -156,7 +218,10 @@ class World:
         ).reshape(-1, 3)
         angles = np.array([o.rotation for o in self.objects]).reshape(-1, 3)
         self.axes = rotation(np.deg2rad(angles))
-        self.turned = np.any(angles != 0, axis=1)
+        # Quarter turns only permute the world axes, including turned boxes.
+        self.turned = np.any(angles % 90 != 0, axis=1)
+        self.axes[~self.turned] = np.rint(self.axes[~self.turned])
+        self.cylinder_axis = np.argmax(np.abs(self.axes[:, :, 2]), axis=1)
         # The conservative world bounds also feed the formation planner.
         self.half = np.einsum("ijk,ik->ij", np.abs(self.axes), self.local_half)
         self.centers = np.array([(o.x, o.y, o.z) for o in self.objects], float).reshape(
@@ -165,7 +230,7 @@ class World:
         self.centers[:, 2] += self.half[:, 2]
         self.tilted = {
             j: (_SIGNS * self.local_half[j]) @ self.axes[j].T
-            for j in np.flatnonzero(np.any(angles[:, :2] != 0, axis=1))
+            for j in np.flatnonzero(self.turned & np.any(angles[:, :2] != 0, axis=1))
         }
         self.pairs = np.triu_indices(len(self.ids), 1)
 
@@ -193,6 +258,14 @@ class World:
             p, v = parts(i)
             o = self.objects[j]
             p = p - self.centers[j]
+            if o.round and self.cylinder_axis[j] != 2:
+                axis = self.cylinder_axis[j]
+                if any(
+                    sweep_crossed(p[k], v[k], r, h, axis, o.w / 2, o.h / 2)
+                    for k, (_, _, _, r, h) in enumerate(PARTS)
+                ):
+                    return self.ids[i], o.id
+                continue
             if j in self.tilted:
                 if any(
                     sweep_tilted(self.tilted[j], p[k], v[k], r, h)
@@ -202,7 +275,7 @@ class World:
                 continue
             if self.turned[j]:
                 p, v = p @ self.axes[j], v @ self.axes[j]
-            w, d, l = self.local_half[j]
+            w, d, l = self.local_half[j] if self.turned[j] else self.half[j]
             for k, (_, _, _, r, h) in enumerate(PARTS):
                 if sweep(
                     p[k],
@@ -245,11 +318,11 @@ class World:
         ).all(axis=1)
         for j in np.flatnonzero(nearby):
             o = self.objects[j]
-            w, dep, _ = self.half[j]
+            w, dep, half_height = self.half[j]
             tx = o.x - x
             ty = o.y - y
             t1 = (o.z - z) * invz
-            t2 = (o.z + o.h - z) * invz
+            t2 = (o.z + 2 * half_height - z) * invz
             if self.turned[j]:
                 enter, leave, hit = cast_box(
                     origins,
@@ -259,12 +332,14 @@ class World:
                     self.local_half[j],
                 )
             elif o.round:
-                b = tx * dx + ty * dy
-                det = b * b - a * (tx * tx + ty * ty - w * w)
-                root = np.sqrt(np.maximum(0, det))
-                enter = np.maximum((b - root) / a, np.minimum(t1, t2))
-                leave = np.minimum((b + root) / a, np.maximum(t1, t2))
-                hit = det >= 0
+                enter, leave, hit = cast_cylinder(
+                    origins,
+                    directions,
+                    self.centers[j],
+                    self.cylinder_axis[j],
+                    o.w / 2,
+                    o.h / 2,
+                )
             else:
                 x1, x2 = (tx - w) * invx, (tx + w) * invx
                 y1, y2 = (ty - dep) * invy, (ty + dep) * invy
