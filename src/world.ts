@@ -1,4 +1,5 @@
 import * as T from "three";
+import { CameraKeys } from "./navigation";
 import { FramePacer, RateMeter } from "./performance";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
@@ -105,6 +106,7 @@ export class World {
   });
   camera = new T.PerspectiveCamera(48, 1, 0.1, 2200);
   orbit: OrbitControls;
+  readonly keys: CameraKeys;
   sun = light(this.scene);
   root = new T.Group();
   tagLayer = document.createElement("div");
@@ -193,6 +195,13 @@ export class World {
       if (e.button === 1) e.preventDefault();
     });
     this.orbit = new OrbitControls(this.camera, canvas);
+    this.keys = new CameraKeys(this.camera.position, this.orbit.target, () => {
+      if (this.view !== "orbit") {
+        this.view = "orbit";
+        this.cameraMode("orbit");
+      }
+      this.dirty = true;
+    });
     this.orbit.mouseButtons.MIDDLE = T.MOUSE.PAN;
     this.orbit.mouseButtons.RIGHT = null;
     this.marker.scale.setScalar(spec.modelScale);
@@ -289,6 +298,7 @@ export class World {
     this.changeView("orbit");
     const draw = (now: number) => {
       this.raf = requestAnimationFrame(draw);
+      this.keys.update();
       this.orbit.update();
       if (!this.dirty || !this.frame || !this.pacer.allow(now)) return;
       this.dirty = false;

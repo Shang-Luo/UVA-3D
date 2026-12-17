@@ -13,6 +13,7 @@ import {
   Cpu,
   Download,
   Gauge,
+  Keyboard,
   Layers,
   Map as MapIcon,
   MapPinned,
@@ -528,6 +529,10 @@ function App() {
       engine.dispose();
     };
   }, []);
+  useEffect(() => {
+    if (modal || sensor) return;
+    return world.current?.keys.bind();
+  }, [modal, sensor]);
   useEffect(() => {
     world.current?.pacer.setLimit(limit);
     try {
@@ -1177,6 +1182,13 @@ function App() {
           </strong>
         </button>
         <div className="spacer" />
+        <span
+          className="keyHint"
+          title="W/S 前后平移，A/D 左右平移，Q/E 围绕视图中心旋转"
+        >
+          <Keyboard />
+          WASD 平移 · Q/E 环绕
+        </span>
         <span>
           <MousePointer2 />
           左键旋转
@@ -1292,6 +1304,11 @@ function App() {
                   physicsHz={frame.physicsHz}
                   speed={client.speed}
                 />
+                <h4>视角操作</h4>
+                <p>
+                  W/S 前后平移，A/D 左右平移，Q/E
+                  围绕视图中心向左或向右旋转。左键拖动旋转，中键拖动平移，滚轮以指针位置为中心缩放。以上操作只改变视角。
+                </p>
                 <h4>场景配置</h4>
                 <p>
                   场景、无人机、传感器和航点自动保存在当前浏览器。导入将替换当前配置，Python

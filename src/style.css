@@ -685,6 +685,11 @@ aside > section + section {
   align-items: center;
   gap: 7px;
 }
+@media (max-width: 980px) {
+  .status .keyHint {
+    display: none;
+  }
+}
 .status svg {
   width: 13px;
   height: 13px;
