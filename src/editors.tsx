@@ -1,0 +1,375 @@
+import { useState } from "react";
+import {
+  Box,
+  Cylinder,
+  Mountain,
+  Container,
+  MoveUp,
+  MoveDown,
+  Trash2,
+  Plus,
+  FileCode2,
+  Waypoints,
+  Plane,
+  Upload,
+  Download,
+  Check,
+  MousePointer2,
+  Save,
+  Undo2,
+} from "lucide-react";
+import { Modal, Num, Position, Switch } from "./ui";
+import { kinds, type Scene, type Kind, type Obstacle, type V } from "./types";
+import type { Simulation } from "./client";
+const icons = {
+  box: Box,
+  column: Cylinder,
+  rock: Mountain,
+  container: Container,
+};
+export function MapList({
+  cfg,
+  choose,
+  tool,
+  pick,
+  index,
+}: {
+  cfg: Scene;
+  choose: (i: number) => void;
+  tool: Kind | null;
+  pick: (k: Kind | null) => void;
+  index: number;
+}) {
+  return (
+    <>
+      <section className="pad">
+        <h2>添加障碍物</h2>
+        <div className="toolgrid">
+          {(Object.keys(kinds) as Kind[]).map((k) => {
+            const Icon = icons[k];
+            return (
+              <button
+                className={tool === k ? "picked" : ""}
+                onClick={() => pick(tool === k ? null : k)}
+                key={k}
+              >
+                <Icon />
+                {kinds[k]}
+              </button>
+            );
+          })}
+        </div>
+        <p>
+          {tool
+            ? "点击空地放置" + kinds[tool]
+            : "选择一种障碍物后，点击地面放置。"}
+        </p>
+      </section>
+      <section className="pad scroll">
+        <h2>
+          障碍物列表 <b>{cfg.obstacles.length}</b>
+        </h2>
+        {cfg.obstacles.map((o, i) => {
+          const Icon = icons[o.kind];
+          return (
+            <button
+              className={"listitem " + (index === i ? "picked" : "")}
+              key={o.id}
+              onClick={() => choose(i)}
+            >
+              <Icon />
+              {kinds[o.kind]}
+              <small>{o.id}</small>
+            </button>
+          );
+        })}
+      </section>
+    </>
+  );
+}
+export function MapDetails({
+  item,
+  save,
+  remove,
+}: {
+  item?: Obstacle;
+  save: (o: Obstacle) => void;
+  remove: () => void;
+}) {
+  const [o, set] = useState(item);
+  if (!o)
+    return (
+      <section className="pad">
+        <h2>障碍物属性</h2>
+        <p className="row">
+          <MousePointer2 />
+          请选中一个障碍物
+        </p>
+      </section>
+    );
+  const round = o.kind === "rock" || o.kind === "column";
+  return (
+    <section className="pad scroll">
+      <h2>
+        {kinds[o.kind]} · {o.id}
+      </h2>
+      <h4>底面中心</h4>
+      <Position
+        min={0}
+        v={[o.x, o.y, o.z]}
+        set={([x, y, z]) => set({ ...o, x, y, z })}
+      />
+      <h4>几何尺寸</h4>
+      <div className="fields">
+        {(["w", "d", "h"] as const)
+          .filter((k) => !round || k !== "d")
+          .map((k) => (
+            <Num
+              key={k}
+              label={{ w: round ? "直径" : "宽度", h: "高度", d: "深度" }[k]}
+              min={0.1}
+              max={80}
+              n={o[k]}
+              set={(v) => set({ ...o, [k]: v })}
+            />
+          ))}
+      </div>
+      <p>应用更改会重置飞行时间。岩柱采用圆柱碰撞体。</p>
+      <div className="actions">
+        <button className="danger" onClick={remove}>
+          <Trash2 />
+          删除
+        </button>
+        <button className="primary" onClick={() => save(o)}>
+          <Save />
+          应用更改
+        </button>
+      </div>
+    </section>
+  );
+}
+export function RouteList({
+  cfg,
+  index,
+  select,
+  add,
+}: {
+  cfg: Scene;
+  index: number;
+  select: (i: number) => void;
+  add: () => void;
+}) {
+  return (
+    <section className="pad scroll">
+      <div className="split">
+        <h2>
+          任务航点 <b>{cfg.waypoints.length}</b>
+        </h2>
+        <button className="ico" title="添加航点" onClick={add}>
+          <Plus />
+        </button>
+      </div>
+      <p>点击地面添加航点，编队以领机为基准保持初始间距。</p>
+      {cfg.waypoints.map((w, i) => (
+        <button
+          className={"listitem " + (i === index ? "picked" : "")}
+          key={i}
+          onClick={() => select(i)}
+        >
+          <strong>{String(i + 1).padStart(2, "0")}</strong>航点 {i + 1}
+          <small>{w[2].toFixed(1)} m</small>
+        </button>
+      ))}
+    </section>
+  );
+}
+export function RouteDetails({
+  cfg,
+  i,
+  save,
+}: {
+  cfg: Scene;
+  i: number;
+  save: (cfg: Scene, i: number) => void;
+}) {
+  const [s, set] = useState(cfg);
+  const w = s.waypoints[i];
+  function move(j: number) {
+    const waypoints = s.waypoints.slice();
+    waypoints.splice(i, 1);
+    waypoints.splice(j, 0, w);
+    save({ ...s, waypoints }, j);
+  }
+  return (
+    <section className="pad scroll">
+      <h2>航线设置</h2>
+      {w && (
+        <>
+          <h4>航点 {i + 1} · 位置</h4>
+          <Position
+            v={w}
+            set={(v: V) =>
+              set({
+                ...s,
+                waypoints: s.waypoints.map((x, j) => (i === j ? v : x)),
+              })
+            }
+          />
+          <div className="actions">
+            <button
+              className="sub"
+              onClick={() => move(i - 1)}
+              disabled={i === 0}
+            >
+              <MoveUp />
+              上移
+            </button>
+            <button
+              className="sub"
+              disabled={i >= s.waypoints.length - 1}
+              onClick={() => move(i + 1)}
+            >
+              <MoveDown />
+              下移
+            </button>
+            <button
+              className="danger"
+              onClick={() =>
+                save(
+                  { ...s, waypoints: s.waypoints.filter((_, j) => j !== i) },
+                  Math.max(0, i - 1),
+                )
+              }
+              title="删除航点"
+            >
+              <Trash2 />
+            </button>
+          </div>
+        </>
+      )}
+      <h4>编队巡航</h4>
+      <Num
+        label="巡航速度"
+        n={s.cruise}
+        unit="m/s"
+        set={(cruise) => set({ ...s, cruise })}
+        min={0.1}
+        max={10}
+      />
+      <div className="split setting">
+        循环执行
+        <Switch
+          title="循环执行"
+          on={s.loop}
+          toggle={() => set({ ...s, loop: !s.loop })}
+        />
+      </div>
+      <p>坐标为东、北、上方向的米数。应用后将使用编队巡航算法并重置仿真。</p>
+      <button
+        className="primary block"
+        onClick={() => save({ ...s, algorithm: "formation" }, i)}
+      >
+        <Check />
+        应用航线
+      </button>
+    </section>
+  );
+}
+export function Algorithms({
+  cfg,
+  client,
+  apply,
+  close,
+}: {
+  cfg: Scene;
+  client: Simulation;
+  apply: (s: Scene) => void;
+  close: () => void;
+}) {
+  const [algo, choose] = useState(cfg.algorithm),
+    [file, setFile] = useState(client.file),
+    [err, setErr] = useState("");
+  return (
+    <Modal title="算法管理" close={close}>
+      <div className="body">
+        {(["formation", "hover", "custom"] as const).map((k, i) => {
+          const Icon = [Waypoints, Plane, FileCode2][i];
+          return (
+            <button
+              key={k}
+              className={"choice " + (algo === k ? "picked" : "")}
+              onClick={() => choose(k)}
+            >
+              <Icon />
+              <span>
+                {
+                  ["编队巡航", "定点悬停", file?.name || "自定义 Python 算法"][
+                    i
+                  ]
+                }
+                <small>
+                  {
+                    [
+                      "按任务航点飞行，保持机间相对位置",
+                      "速度指令归零，保持悬停",
+                      "调用 step(state)，每秒更新 10 次",
+                    ][i]
+                  }
+                </small>
+              </span>
+              {algo === k && <Check />}
+            </button>
+          );
+        })}
+        <div className="actions">
+          <label className="sub">
+            <Upload />
+            导入 .py 文件
+            <input
+              hidden
+              type="file"
+              accept=".py"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                if (!f.name.endsWith(".py") || f.size > 200000) {
+                  setErr("请选择小于 200 KB 的 Python 文件");
+                  return;
+                }
+                setFile({ code: await f.text(), name: f.name });
+                setErr("");
+                choose("custom");
+              }}
+            />
+          </label>
+          <a className="sub" href="/api/example" download>
+            <Download />
+            示例算法
+          </a>
+        </div>
+        {err && <p className="red">{err}</p>}
+        {file && algo === "custom" && <pre>{file.code}</pre>}
+        <p>
+          在浏览器中使用 Pyodide 运行，仅导入可信的单文件脚本。支持 Python
+          标准库。自定义算法刷新后需重新导入。
+        </p>
+      </div>
+      <footer>
+        <button className="sub" onClick={close}>
+          <Undo2 />
+          取消
+        </button>
+        <button
+          className="primary"
+          disabled={algo === "custom" && !file}
+          onClick={() => {
+            client.file = file;
+            apply({ ...cfg, algorithm: algo });
+          }}
+        >
+          应用并重置仿真
+        </button>
+      </footer>
+    </Modal>
+  );
+}

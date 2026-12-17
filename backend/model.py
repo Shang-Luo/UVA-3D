@@ -1,0 +1,241 @@
+"""Scene definition. World coordinates are east, north, up in metres."""
+
+from math import atan2
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+HZ = 200
+RATES = dict(
+    tof=20,
+    lidar=10,
+    imu=200,
+    flow=50,
+    alt=50,
+    neighbors=10,
+    radio=10,
+    rgb=30,
+    depth=30,
+    uwb=10,
+    vision=30,
+    gps=5,
+    baro=20,
+    mag=20,
+)
+AXES = dict(
+    front=(1, 0, 0),
+    back=(-1, 0, 0),
+    left=(0, 1, 0),
+    right=(0, -1, 0),
+    up=(0, 0, 1),
+    down=(0, 0, -1),
+)
+MAP_HALF = 200
+Coordinate = Annotated[float, Field(ge=-MAP_HALF, le=MAP_HALF)]
+Height = Annotated[float, Field(ge=0.4, le=60)]
+Position = tuple[Coordinate, Coordinate, Height]
+Size = Annotated[float, Field(ge=0.1, le=80)]
+Identity = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,24}$")]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+
+class Sensor(Model):
+    hz: int = Field(ge=1, le=200)
+    enabled: bool = True
+    directions: list[str] = Field(default_factory=list, max_length=6)
+
+
+def sensors():
+    return {
+        k: Sensor(
+            hz=v,
+            enabled=k in list(RATES)[:7],
+            directions=list(AXES)
+            if k == "tof"
+            else ["front"]
+            if k in ("rgb", "depth")
+            else [],
+        )
+        for k, v in RATES.items()
+        if k != "vision"
+    }
+
+
+class Aircraft(Model):
+    id: Identity
+    start: Position
+    yaw: float = Field(default=1.24, ge=-100, le=100)
+    battery: float = Field(default=100, ge=0, le=100)
+    sensors: dict[str, Sensor] = Field(default_factory=sensors)
+
+    @model_validator(mode="after")
+    def validate_sensors(self):
+        if set(self.sensors) != set(RATES) - {"vision"}:
+            raise ValueError("传感器配置不完整")
+        for name, s in self.sensors.items():
+            cap = {"tof": 6, "rgb": 4, "depth": 4}.get(name, 0)
+            if (
+                not int(cap > 0) <= len(s.directions) <= cap
+                or len(set(s.directions)) != len(s.directions)
+                or set(s.directions) - AXES.keys()
+            ):
+                raise ValueError("安装方向无效")
+        return self
+
+
+class Obstacle(Model):
+    id: Identity
+    kind: Literal["box", "column", "container", "rock"]
+    x: Coordinate
+    y: Coordinate
+    z: float = Field(default=0, ge=0, le=60)  # bottom
+    w: Size
+    d: Size
+    h: Size
+
+    @property
+    def round(self):
+        return self.kind in ("column", "rock")
+
+
+class Scene(Model):
+    terrain: Literal["canyon", "yard", "grid"] = "canyon"
+    drones: list[Aircraft] = Field(min_length=1, max_length=24)
+    obstacles: list[Obstacle] = Field(max_length=100)
+    waypoints: list[Position] = Field(max_length=60)
+    vision: Sensor = Field(default_factory=lambda: Sensor(enabled=False, hz=30))
+    cruise: float = Field(default=2.5, ge=0.1, le=10)
+    loop: bool = True
+    algorithm: Literal["formation", "hover", "custom"] = "formation"
+
+    @model_validator(mode="after")
+    def distinct(self):
+        ids = [o.id for o in self.obstacles + self.drones]
+        if len(set(ids)) != len(ids):
+            raise ValueError("编号重复")
+        return self
+
+
+def demo(terrain="canyon", *, original=False):
+    poses = [
+        (-0.25, -4.5, 4.8),
+        (-5.1, -1.3, 5.2),
+        (5.15, -1.5, 4.9),
+        (-7.7, 6, 6.3),
+        (0.45, 8, 7.3),
+        (7.7, 6.3, 6.2),
+    ]
+    drones = [
+        Aircraft(
+            id=f"UAV-{i + 1:02}", start=p, battery=b, yaw=atan2(1, 0.42 - 0.08 * p[0])
+        )
+        for i, (p, b) in enumerate(zip(poses, [98, 96, 94, 97, 95, 93]))
+    ]
+    obstacles = []
+
+    def add(kind, x, y, w, d, h, z=0):
+        obstacles.append(
+            Obstacle(
+                id=f"OBS-{len(obstacles) + 1:02}",
+                kind=kind,
+                x=x,
+                y=y,
+                z=z,
+                w=w,
+                d=d,
+                h=h,
+            )
+        )
+
+    if terrain == "canyon":
+        for x, y, r, h in [
+            (-17, 3, 4.2, 6),
+            (-18, 13, 6, 10),
+            (-13, 21, 4.6, 7),
+            (-24, 30, 9, 14),
+            (-13, 35, 7, 11),
+            (22, 4, 8, 6),
+            (18, 17, 5, 9),
+            (23, 25, 8, 13),
+            (10, 33, 5, 7),
+            (14, 41, 7, 10),
+            (-3, 46, 8, 6),
+            (-20, -18, 6, 8),
+            (22, -16, 7, 7),
+        ]:
+            add("rock", x, y, r * 2, r * 2, h)
+        for x, y, w, d, z in [
+            (-10, 0, 3, 5, 0),
+            (10.5, 1, 3, 5, 0),
+            (-4, 24, 6, 2.6, 0),
+            (-5, 24, 3, 2.6, 2.5),
+            (6.6, 24, 5, 2.5, 0),
+            (11.7, 12, 2.6, 5, 0),
+        ]:
+            add("container", x, y, w, d, 2.5, z)
+    if terrain == "yard":
+        for x in (-15, 15):
+            for y in (-10, -4, 2, 8, 14, 20):
+                add("container", x, y, 6, 2.5, 2.5)
+                add("container", x, y, 6, 2.5, 2.5, 2.5)
+        for x in (-6, 0, 6):
+            add("column", x, 25, 3, 3, 8)
+    if not original:
+        # Open the launch area without changing vehicle sizes or sensor ranges.
+        for obj in obstacles:
+            obj.x *= 1.6
+            obj.y *= 1.6
+            if obj.kind == "rock":
+                obj.w *= 1.35
+                obj.d = obj.w
+                obj.h *= 1.28
+        if terrain == "canyon":
+            # Leave broad corridors between the outcrops for cross-map flights.
+            for x, y, r, h in [
+                (-67, 55, 17, 24),
+                (-86, 71, 11, 17),
+                (-108, 93, 20, 28),
+                (-84, 128, 15, 18),
+                (-66, 152, 12, 23),
+                (-156, 123, 21, 26),
+                (-168, 84, 12, 14),
+                (64, 68, 14, 18),
+                (86, 88, 19, 27),
+                (119, 98, 14, 21),
+                (155, 122, 23, 26),
+                (120, 145, 12, 18),
+                (42, 159, 16, 21),
+                (-14, 132, 12, 15),
+                (83, 9, 14, 19),
+                (116, -11, 20, 22),
+                (156, -32, 17, 14),
+                (173, -73, 11, 12),
+                (126, -106, 18, 20),
+                (96, -119, 13, 16),
+                (81, -153, 20, 28),
+                (49, -118, 12, 21),
+                (10, -73, 11, 13),
+                (-58, -63, 13, 15),
+                (-70, -91, 16, 24),
+                (-91, -125, 18, 27),
+                (-123, -144, 15, 20),
+                (-149, -117, 18, 19),
+                (-136, -43, 12, 19),
+                (-161, -14, 18, 25),
+                (-105, 12, 11, 16),
+            ]:
+                add("rock", x, y, r * 2, r * 2, h)
+        elif terrain == "yard":
+            for x in (-144, -80, 80, 144):
+                for y in (-128, -56, 56, 128):
+                    add("box", x, y, 32, 22, 12)
+                    add("column", x + 22, y + 6, 7, 7, 15)
+    return Scene(
+        terrain=terrain,
+        drones=drones,
+        obstacles=obstacles,
+        waypoints=[(0, 6, 6), (1.5, 12, 8), (1, 1, 7), poses[0]],
+    )

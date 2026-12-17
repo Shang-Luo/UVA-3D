@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#10151b" />
+    <title>下载项目 · AeroSwarm</title>
+    <link rel="icon" href="/mark.svg" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: #edf3fa;
+        background: #10151b;
+        font:
+          15px/1.7 -apple-system,
+          "Segoe UI",
+          "Microsoft YaHei",
+          "Noto Sans CJK SC",
+          sans-serif;
+      }
+      main {
+        max-width: 610px;
+        margin: clamp(20px, 10vh, 118px) auto;
+        padding: 0 18px 36px;
+      }
+      header,
+      .row,
+      button,
+      a {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      header {
+        justify-content: space-between;
+        margin-bottom: 22px;
+      }
+      strong {
+        font: 700 22px Arial;
+        letter-spacing: -0.6px;
+      }
+      section {
+        padding: clamp(18px, 4vw, 32px);
+        border: 1px solid #323e4b;
+        border-radius: 16px;
+        background: #181e26;
+      }
+      h1 {
+        font-size: 24px;
+        margin: 0 0 10px;
+        line-height: 1.35;
+      }
+      h2 {
+        font-size: 15px;
+        margin: 23px 0 6px;
+      }
+      p {
+        color: #afbdcc;
+        margin: 0 0 14px;
+      }
+      a {
+        color: #5ae5c0;
+        font-size: 14px;
+        text-decoration: none;
+        width: fit-content;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      button {
+        background: #52e2bb;
+        color: #0c251f;
+        justify-content: center;
+        width: 100%;
+        font-family: inherit;
+        font-size: 16px;
+        font-weight: 600;
+        min-height: 48px;
+        border: 0;
+        border-radius: 8px;
+        margin: 22px 0 12px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #8bf2d6;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+      .note,
+      output,
+      small {
+        font-size: 13px;
+        color: #a6b7c7;
+      }
+      output {
+        display: block;
+        margin-bottom: 10px;
+        overflow-wrap: anywhere;
+      }
+      output:empty {
+        display: none;
+      }
+      output.error {
+        color: #ffac93;
+      }
+      .note {
+        margin: 15px 0 0;
+        border-top: 1px solid #333e48;
+        padding-top: 15px;
+      }
+      code {
+        color: #dfeaf6;
+        font: 14px monospace;
+      }
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="row">
+          <img src="/mark.svg" alt="" width="34" /><strong>AeroSwarm</strong>
+        </div>
+        <a href="/">打开仿真平台 ↗</a>
+      </header>
+      <section>
+        <h1>无人机集群仿真平台</h1>
+        <p>
+          完整工程包含源码、已构建的前端、Python 后端、示例算法和中文部署说明。
+        </p>
+        <small>400 × 400 米地图 · 14 类传感器 · 可调帧率上限</small>
+        <button type="button" id="download" hidden>
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />
+          </svg>
+          下载 AeroSwarm.zip
+        </button>
+        <output id="message" role="status"></output>
+        <a id="direct" href="/api/download" download="AeroSwarm.zip"
+          >备用下载链接</a
+        >
+        <h2>下载后如何运行</h2>
+        <p>
+          解压 ZIP，打开工程目录中的
+          <code>README.md</code>。按所用系统的说明安装 Python
+          依赖并启动服务。运行预构建版本无需安装 Node.js。
+        </p>
+        <p class="note">
+          如果内嵌浏览器没有下载提示，请复制本页网址到系统浏览器打开。云端预览需要使用创建此项目的账号登录。
+        </p>
+      </section>
+    </main>
+    <script>
+      const button = document.getElementById("download");
+      const message = document.getElementById("message");
+      const direct = document.getElementById("direct");
+      button.hidden = false;
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        message.className = "";
+        message.textContent = "正在获取工程包…";
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 60000);
+        try {
+          const res = await fetch(direct.href, {
+            cache: "no-store",
+            signal: controller.signal,
+          });
+          if (res.status === 401 || res.status === 403 || res.redirected)
+            throw new Error(
+              "登录状态已失效或当前账号没有权限。请用项目所属账号在系统浏览器中重新打开本页。",
+            );
+          if (!res.ok)
+            throw new Error("服务返回 HTTP " + res.status + "，请稍后重试。");
+          const blob = await res.blob();
+          const sig = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+          if (
+            sig.length !== 4 ||
+            sig[0] !== 80 ||
+            sig[1] !== 75 ||
+            sig[2] !== 3 ||
+            sig[3] !== 4
+          )
+            throw new Error("未收到 ZIP 文件，请重新登录后再试。");
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(blob);
+          link.download = "AeroSwarm.zip";
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+          message.textContent =
+            "已获取 " +
+            (blob.size / 1048576).toFixed(2) +
+            " MiB 工程包。请查看浏览器下载列表，若未开始可尝试备用链接。";
+        } catch (e) {
+          message.className = "error";
+          message.textContent =
+            e.name === "AbortError"
+              ? "下载超时，请重试。"
+              : e instanceof TypeError
+                ? "请求失败，请在系统浏览器中打开本页并检查登录状态。"
+                : e.message;
+        } finally {
+          clearTimeout(timeout);
+          button.disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>

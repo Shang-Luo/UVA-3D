@@ -1,0 +1,26 @@
+{
+  "name": "aeroswarm",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "test": "node --experimental-strip-types --test tests/frame-rate.test.mjs",
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "lucide-react": "^0.545.0",
+    "pyodide": "^0.28.3",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "three": "~0.180.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.12",
+    "@types/react-dom": "^19.1.9",
+    "@types/three": "~0.180.0",
+    "prettier": "^3.6.2",
+    "typescript": "~5.9.2",
+    "vite": "^7.1.7"
+  }
+}

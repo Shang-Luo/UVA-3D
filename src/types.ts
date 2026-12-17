@@ -1,0 +1,120 @@
+export const MAP_HALF = 200;
+export type V = [number, number, number];
+export interface Sensor {
+  enabled: boolean;
+  hz: number;
+  directions: string[];
+}
+export type Drone = {
+  id: string;
+  start: V;
+  yaw: number;
+  battery: number;
+  sensors: Record<string, Sensor>;
+};
+export type Kind = "box" | "column" | "container" | "rock";
+export type Obstacle = {
+  id: string;
+  kind: Kind;
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  d: number;
+  h: number;
+};
+export type Scene = {
+  terrain: "canyon" | "grid" | "yard";
+  obstacles: Obstacle[];
+  drones: Drone[];
+  waypoints: V[];
+  vision: Sensor;
+  cruise: number;
+  loop: boolean;
+  algorithm: "formation" | "custom" | "hover";
+};
+export type DroneState = {
+  id: string;
+  position: V;
+  velocity: V;
+  rpy: V;
+  battery: number;
+  sensors?: Record<string, any>;
+};
+export type Frame = {
+  tick: number;
+  physicsHz: number;
+  controlTicks: number;
+  time: number;
+  drones: DroneState[];
+  contact: [string, string] | null;
+  target: number;
+  needControl: boolean;
+  finished: boolean;
+  vision: any;
+  detail?: any;
+};
+export type Mode = "sim" | "map" | "route";
+export type View = "orbit" | "top" | "overview" | "follow" | "front";
+export const terrains = {
+  canyon: "峡谷试验场",
+  grid: "空白网格",
+  yard: "物流园区",
+};
+export const kinds = {
+  box: "长方体",
+  column: "圆柱体",
+  container: "集装箱",
+  rock: "岩柱",
+};
+export const dirs: Record<string, string> = {
+  front: "前",
+  back: "后",
+  left: "左",
+  right: "右",
+  up: "上",
+  down: "下",
+};
+export const names: Record<string, string> = {
+  tof: "ToF 测距",
+  lidar: "3D 激光雷达",
+  imu: "IMU 惯性单元",
+  flow: "光流传感器",
+  alt: "下视测距",
+  neighbors: "邻机感知",
+  radio: "无线通信",
+  rgb: "RGB 相机",
+  depth: "深度相机",
+  uwb: "UWB 测距",
+  vision: "外部视觉定位",
+  gps: "GPS / GNSS",
+  baro: "气压计",
+  mag: "磁力计",
+};
+export const mounts: Record<string, string> = {
+  lidar: "顶部全向",
+  imu: "机身中心",
+  flow: "下方",
+  alt: "下方",
+  neighbors: "全向",
+  radio: "全向",
+  uwb: "全向",
+  vision: "场景上方 · 全局",
+  gps: "顶部",
+  baro: "机身",
+  mag: "机身",
+};
+export type Layer =
+  "labels" | "grid" | "paths" | "trails" | "shadows" | "cloud";
+export const layerNames: Record<Layer, string> = {
+  labels: "编号标签",
+  grid: "地面网格",
+  paths: "任务航线",
+  trails: "飞行轨迹",
+  shadows: "地面阴影",
+  cloud: "激光点云",
+};
+export const clock = (t: number) =>
+  [Math.floor(t / 3600), Math.floor(t / 60) % 60, Math.floor(t) % 60]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");

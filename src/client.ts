@@ -1,0 +1,264 @@
+import type { Scene, Frame } from "./types";
+
+export class Simulation {
+  ws?: WebSocket;
+  cfg?: Scene;
+  frame?: Frame;
+  ready = false;
+  playing = false;
+  speed = 1;
+  selected = "";
+  inspect = "";
+  onScene = (s: Scene) => {};
+  onFrame = (f: Frame) => {};
+  onStatus = () => {};
+  log = (s: string, kind = "info") => {};
+  error = (s: string) => {};
+  private interval = 0;
+  private timer = 0;
+  private prev = 0;
+  private ticks = 0;
+  private busy = false;
+  private pending?: Scene;
+  private loading?: Scene;
+  private refresh = false;
+  private py?: Worker;
+  private waiting = false;
+  private timeout = 0;
+  private commands?: any;
+  file?: { name: string; code: string };
+
+  async start() {
+    const raw = localStorage.getItem("aero-scene");
+    try {
+      const scene: Scene = raw
+        ? JSON.parse(raw)
+        : await fetch("/api/demo/canyon").then((r) => r.json());
+      // Only upgrade a cached factory scene if the user has not edited it.
+      if (
+        raw &&
+        !localStorage.getItem("aero-layout-v2") &&
+        ["yard", "canyon"].includes(scene.terrain)
+      ) {
+        try {
+          const endpoint = "/api/demo/" + scene.terrain;
+          const original = await fetch(endpoint + "?original=true").then((r) =>
+            r.json(),
+          );
+          if (JSON.stringify(scene) === JSON.stringify(original)) {
+            const expanded: Scene = await fetch(endpoint).then((r) => r.json());
+            scene.obstacles = expanded.obstacles;
+          }
+        } catch {
+          // A saved scene remains usable if template lookup fails.
+        }
+      }
+      this.pending = scene;
+    } catch {
+      this.error("场景加载失败，请刷新重试");
+      return;
+    }
+    this.connect();
+    this.interval = window.setInterval(
+      () => this.advance(performance.now()),
+      16,
+    );
+  }
+  private connect() {
+    const socket = (this.ws = new WebSocket(
+      (location.protocol === "https:" ? "wss://" : "ws://") +
+        location.host +
+        "/ws",
+    ));
+    socket.onopen = () => {
+      this.ready = true;
+      this.busy = false;
+      this.pending = this.cfg ?? this.pending;
+      this.log("仿真服务已连接", "success");
+      this.onStatus();
+    };
+    socket.onclose = () => {
+      this.ready = false;
+      this.pause();
+      this.log("连接中断，正在重连", "warn");
+      this.timer = window.setTimeout(() => this.connect(), 1500);
+    };
+    socket.onmessage = (e) => {
+      const f = JSON.parse(e.data);
+      this.busy = false;
+      if (f.error) {
+        this.pause();
+        this.error(f.error);
+        if (!this.cfg) {
+          localStorage.removeItem("aero-scene");
+          fetch("/api/demo/canyon")
+            .then((r) => r.json())
+            .then((s) => (this.pending = s));
+        }
+        return;
+      }
+      if (this.pending) return;
+      if (f.loaded && this.loading) {
+        this.cfg = this.loading;
+        this.loading = undefined;
+        this.frame = undefined;
+        this.commands = undefined;
+        this.ticks = 0;
+        this.clearWorker();
+        this.onScene(this.cfg);
+        try {
+          localStorage.setItem(
+            "aero-scene",
+            JSON.stringify({
+              ...this.cfg,
+              algorithm:
+                this.cfg.algorithm === "custom" ? "hover" : this.cfg.algorithm,
+            }),
+          );
+          localStorage.setItem("aero-layout-v2", "1");
+        } catch {}
+      }
+      if (f.contact && !this.frame?.contact) {
+        this.pause();
+        this.log(f.contact.join(" 与 ") + " 碰撞", "warn");
+      }
+      if (f.finished && !this.frame?.finished) {
+        this.pause();
+        this.log("任务航点已全部到达", "success");
+      }
+      if (this.frame && f.target !== this.frame.target && !f.finished)
+        this.log("前往航点 " + (f.target + 1));
+      this.frame = f;
+      this.onFrame(f);
+      if (this.ticks >= 1) this.advance(performance.now());
+    };
+  }
+  private advance = (now: number) => {
+    const dt = Math.min(1000, now - this.prev);
+    this.prev = now;
+    if (!this.ready) return;
+    if (this.playing && this.frame)
+      this.ticks = Math.min(
+        this.ticks + ((dt * this.frame.physicsHz) / 1000) * this.speed,
+        this.frame.physicsHz * 2,
+      );
+    if (this.busy) return;
+    const req: any = { selected: this.selected, inspect: this.inspect };
+    if (this.pending) {
+      this.loading = req.scene = this.pending;
+      this.pending = undefined;
+    } else if (this.ticks >= 1 && this.frame) {
+      if (this.frame.needControl && !this.commands) {
+        if (!this.waiting) this.ask();
+        return;
+      }
+      const remaining =
+        this.cfg?.algorithm === "custom"
+          ? this.frame.controlTicks -
+            (this.frame.tick % this.frame.controlTicks)
+          : 40;
+      req.steps = Math.min(Math.floor(this.ticks), remaining);
+      req.commands = this.commands;
+      this.commands = undefined;
+      this.ticks -= req.steps;
+    } else if (!this.refresh) return;
+    this.refresh = false;
+    this.ws!.send(JSON.stringify(req));
+    this.busy = true;
+  };
+  private clearWorker() {
+    clearTimeout(this.timeout);
+    this.py?.terminate();
+    this.py = undefined;
+    this.waiting = false;
+  }
+  private ask() {
+    if (!this.file || !this.cfg) {
+      this.pause();
+      this.error("请重新导入 Python 文件");
+      return;
+    }
+    this.waiting = true;
+    const fail = (msg: string) => {
+      this.pause();
+      this.clearWorker();
+      this.error(msg);
+    };
+    const run = () => {
+      clearTimeout(this.timeout);
+      this.timeout = window.setTimeout(
+        () => fail("step 运行超时，请检查算法。"),
+        2500,
+      );
+      const { waypoints, obstacles, cruise, loop } = this.cfg!;
+      this.py!.postMessage({
+        ...this.frame,
+        dt: this.frame!.controlTicks / this.frame!.physicsHz,
+        waypoints,
+        obstacles,
+        cruise,
+        loop,
+      });
+    };
+    if (this.py) {
+      run();
+      return;
+    }
+    this.log("正在初始化 Python 算法");
+    const py = (this.py = new Worker("/algorithm.js"));
+    this.timeout = window.setTimeout(() => fail("Python 初始化超时"), 30000);
+    py.onerror = (e) => fail(e.message || "Python 运行失败");
+    py.onmessage = ({ data }) => {
+      if (data.ready) {
+        this.ticks = 1;
+        run();
+        return;
+      }
+      if (
+        data.error ||
+        !data.commands ||
+        typeof data.commands !== "object" ||
+        Array.isArray(data.commands)
+      ) {
+        fail(data.error || "step 必须返回字典");
+        return;
+      }
+      clearTimeout(this.timeout);
+      this.commands = data.commands;
+      this.waiting = false;
+    };
+    py.postMessage({ code: this.file.code });
+  }
+  configure(cfg: Scene) {
+    this.pause();
+    this.pending = cfg;
+  }
+  watch(id: string, key: string) {
+    this.selected = id;
+    this.inspect = key;
+    this.refresh = true;
+  }
+  pause() {
+    this.playing = false;
+    this.ticks = 0;
+    this.onStatus();
+  }
+  play() {
+    this.prev = performance.now();
+    this.playing = true;
+    this.onStatus();
+  }
+  step() {
+    this.pause();
+    this.ticks = 1;
+  }
+  close() {
+    clearInterval(this.interval);
+    clearTimeout(this.timer);
+    this.clearWorker();
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.close();
+    }
+  }
+}

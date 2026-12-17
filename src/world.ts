@@ -1,0 +1,597 @@
+import * as T from "three";
+import { FramePacer, RateMeter } from "./performance";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { aircraft, ground, desert, obstacle } from "./models";
+import {
+  MAP_HALF,
+  type Scene,
+  type Frame,
+  type Mode,
+  type View,
+  type V,
+  type Layer,
+} from "./types";
+export const xyz = ([x, y, z]: V) => new T.Vector3(x, z, -y);
+const UP = new T.Vector3(0, 1, 0);
+const OVERVIEW_HEIGHT = (MAP_HALF * 1.32) / Math.tan(T.MathUtils.degToRad(24));
+function clear(obj: T.Object3D) {
+  const textures = new Set<T.Texture>();
+  obj.traverse((item: any) => {
+    item.geometry?.dispose();
+    if (item.material?.map) textures.add(item.material.map);
+    item.material?.dispose();
+  });
+  textures.forEach((t) => t.dispose());
+  obj.clear();
+}
+function line(
+  pts: T.Vector3[],
+  color: number,
+  dashed = false,
+  depthTest = true,
+) {
+  const l = new T.Line(
+    new T.BufferGeometry().setFromPoints(pts),
+    dashed
+      ? new T.LineDashedMaterial({
+          color,
+          dashSize: 0.16,
+          gapSize: 0.12,
+          depthTest,
+        })
+      : new T.LineBasicMaterial({ color, depthTest }),
+  );
+  if (dashed) l.computeLineDistances();
+  return l;
+}
+function ring(
+  radius: number,
+  thickness: number,
+  y: number,
+  color: number,
+  opacity = 1,
+  arc = Math.PI * 2,
+  theta = 0,
+) {
+  const o = new T.Mesh(
+    new T.RingGeometry(radius - thickness, radius, 96, 1, theta, arc),
+    new T.MeshBasicMaterial({
+      color,
+      opacity,
+      transparent: true,
+      depthWrite: false,
+      side: T.DoubleSide,
+    }),
+  );
+  o.rotation.x = -Math.PI / 2;
+  o.position.y = y;
+  return o;
+}
+function marker() {
+  const g = new T.Group();
+  g.add(ring(1.53, 0.045, 0, 0x23ffce), ring(1.48, 1.48, 0, 0x00eeb2, 0.11));
+  for (let i = 0; i < 4; i++)
+    g.add(ring(1.64, 0.083, 0, 0x04ffc2, 1, 0.46, (i * Math.PI) / 2 - 0.23));
+  return g;
+}
+function light(scene: T.Scene) {
+  scene.add(new T.HemisphereLight(0xfff6f0, 0xffdaba, 1.68));
+  const sun = new T.DirectionalLight(0xfff4e1, 2.06);
+  sun.position.set(-19, 32, 11);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1536, 1536);
+  Object.assign(sun.shadow.camera, {
+    top: 29,
+    bottom: -28,
+    left: -29,
+    right: 29,
+    near: 0.5,
+    far: 94,
+  });
+  sun.shadow.bias = -0.00032;
+  sun.shadow.normalBias = 0.019;
+  scene.add(sun, sun.target);
+  return sun;
+}
+export class World {
+  scene = new T.Scene();
+  renderer = new T.WebGLRenderer({
+    antialias: true,
+    preserveDrawingBuffer: true,
+  });
+  camera = new T.PerspectiveCamera(48, 1, 0.1, 2200);
+  orbit: OrbitControls;
+  sun = light(this.scene);
+  root = new T.Group();
+  tagLayer = document.createElement("div");
+  marker = marker();
+  drop = new T.Group();
+  objects: T.Group[] = [];
+  vehicles: T.Group[] = [];
+  tags: HTMLElement[] = [];
+  routeTags: HTMLElement[] = [];
+  route = new T.Group();
+  corners = new T.Group();
+  trails: T.Vector3[][] = [];
+  trailObjects = new T.Group();
+  cloud = new T.Points(
+    new T.BufferGeometry(),
+    new T.PointsMaterial({ size: 0.095, color: 0x00ffe0, depthTest: false }),
+  );
+  clock = 0;
+  view: View = "orbit";
+  mode: Mode = "sim";
+  layers: Record<Layer, boolean> = {
+    grid: true,
+    labels: true,
+    trails: true,
+    paths: false,
+    shadows: true,
+    cloud: false,
+  };
+  cfg!: Scene;
+  frame?: Frame;
+  selected = 0;
+  focusObstacle = -1;
+  outside = () => {};
+  largeGrid = new T.GridHelper(MAP_HALF * 2, 8, 0x344650, 0x516674);
+  boundary = line(
+    [
+      new T.Vector3(-MAP_HALF, 0.05, -MAP_HALF),
+      new T.Vector3(MAP_HALF, 0.05, -MAP_HALF),
+      new T.Vector3(MAP_HALF, 0.05, MAP_HALF),
+      new T.Vector3(-MAP_HALF, 0.05, MAP_HALF),
+      new T.Vector3(-MAP_HALF, 0.05, -MAP_HALF),
+    ],
+    0x116351,
+  );
+  scaleNote = document.createElement("span");
+  cameraMode = (v: View) => {};
+  select = (i: number) => {};
+  edit = (index: number, coords?: number[]) => {};
+  readonly pacer = new FramePacer();
+  readonly meter = new RateMeter();
+  private trailsChanged = false;
+  private cloudChanged = false;
+  down = [0, 0];
+  observer: ResizeObserver;
+  raf = 0;
+  dirty = true;
+  plane?: T.Mesh;
+  constructor(public host: HTMLElement) {
+    const renderer = this.renderer;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = T.PCFSoftShadowMap;
+    host.append(renderer.domElement, this.tagLayer);
+    this.tagLayer.className = "tags";
+    this.scaleNote.className = "mapScale hud";
+    this.scaleNote.hidden = true;
+    host.append(this.scaleNote);
+    this.largeGrid.position.y = 0.022;
+    this.largeGrid.material.transparent = true;
+    this.largeGrid.material.depthWrite = false;
+    this.largeGrid.material.opacity = 0.3;
+    this.largeGrid.material.fog = false;
+    this.boundary.renderOrder = 3;
+    this.scene.add(this.largeGrid, this.boundary);
+    this.orbit = new OrbitControls(this.camera, renderer.domElement);
+    this.orbit.enableDamping = true;
+    this.orbit.dampingFactor = 0.12;
+    this.orbit.maxPolarAngle = Math.PI * 0.493;
+    this.orbit.minDistance = 3;
+    this.orbit.maxDistance = MAP_HALF * 3.6;
+    this.orbit.screenSpacePanning = false;
+    this.orbit.zoomToCursor = true;
+    this.orbit.addEventListener("change", () => (this.dirty = true));
+    this.orbit.addEventListener("change", () => {
+      if (
+        this.view === "overview" &&
+        (Math.abs(this.orbit.getDistance() - OVERVIEW_HEIGHT) > 0.5 ||
+          this.orbit.target.length() > 0.1 ||
+          this.orbit.getPolarAngle() > 0.002)
+      ) {
+        this.view = "orbit";
+        this.cameraMode("orbit");
+      }
+    });
+    this.orbit.addEventListener("start", () => {
+      if (this.view !== "orbit" && this.view !== "overview") {
+        this.view = "orbit";
+        this.cameraMode("orbit");
+      }
+    });
+    this.observer = new ResizeObserver(() => {
+      this.resize();
+      this.dirty = true;
+    });
+    this.observer.observe(host);
+    this.resize();
+    this.scene.add(
+      this.root,
+      this.marker,
+      this.drop,
+      this.route,
+      this.corners,
+      this.trailObjects,
+      this.cloud,
+    );
+    this.drop.add(
+      line([new T.Vector3(), new T.Vector3(0, -1, 0)], 0x04c99d, true),
+      ring(0.49, 0.055, -1, 0x09eab9),
+      ring(0.43, 0.43, -1, 0x01eebe, 0.36),
+    );
+    this.cloud.frustumCulled = false;
+    this.cloud.renderOrder = 100;
+    renderer.domElement.addEventListener(
+      "pointerdown",
+      (e) => (this.down = [e.clientX, e.clientY]),
+    );
+    renderer.domElement.addEventListener("pointerup", (e) => {
+      if (
+        e.button ||
+        Math.hypot(e.clientX - this.down[0], e.clientY - this.down[1]) > 4
+      )
+        return;
+      const b = host.getBoundingClientRect(),
+        rc = new T.Raycaster();
+      rc.setFromCamera(
+        new T.Vector2(
+          ((e.clientX - b.left) * 2) / b.width - 1,
+          1 - ((e.clientY - b.top) * 2) / b.height,
+        ),
+        this.camera,
+      );
+      if (this.mode !== "route") {
+        const elements = this.mode === "map" ? this.objects : this.vehicles;
+        const hit = rc.intersectObjects(elements, true)[0];
+        if (hit) {
+          let obj = hit.object;
+          while (obj.parent && obj.parent !== this.root) obj = obj.parent;
+          const i = elements.findIndex((v) => v === obj);
+          if (i >= 0) {
+            if (this.mode === "sim") this.select(i);
+            else this.edit(i);
+          }
+          return;
+        }
+      }
+      if (this.mode === "sim") return;
+      const p = rc.ray.intersectPlane(new T.Plane(UP, 0), new T.Vector3());
+      if (!p || Math.max(Math.abs(p.x), Math.abs(p.z)) > MAP_HALF) {
+        this.outside();
+        return;
+      }
+      this.edit(-1, [+p.x.toFixed(1), +(-p.z).toFixed(1)]);
+    });
+    this.changeView("orbit");
+    const draw = (now: number) => {
+      this.raf = requestAnimationFrame(draw);
+      this.orbit.update();
+      if (!this.dirty || !this.frame || !this.pacer.allow(now)) return;
+      this.dirty = false;
+      this.render();
+      this.meter.drawn();
+    };
+    this.raf = requestAnimationFrame(draw);
+  }
+  resize() {
+    const { clientWidth: w, clientHeight: h } = this.host;
+    this.camera.aspect = w / h;
+    this.camera.fov = T.MathUtils.radToDeg(
+      2 *
+        Math.atan(
+          Math.tan(T.MathUtils.degToRad(24)) *
+            Math.max(1, 1 / this.camera.aspect),
+        ),
+    );
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+  zoom(amount: number) {
+    this.camera.position
+      .sub(this.orbit.target)
+      .multiplyScalar(amount)
+      .add(this.orbit.target);
+    this.orbit.update();
+    this.dirty = true;
+  }
+  changeView(view: View) {
+    this.view = view;
+    const target = this.orbit.target;
+    target.set(0, 6.6, 0);
+    this.camera.position.set(0.15, 16.35, 28.5);
+    if (view === "overview") {
+      // The short screen axis always spans 48 degrees, including on portrait displays.
+      target.set(0, 0, 0);
+      this.camera.position.set(0, OVERVIEW_HEIGHT, 0.01);
+    }
+    if (view === "top") {
+      target.set(0, 0, -2);
+      this.camera.position.set(0, 68, -1.995);
+    }
+    if (view === "front") {
+      target.set(0, 4, 0);
+      this.camera.position.set(0, 7, 34);
+    }
+    if (view === "follow") {
+      target.copy(this.vehicles[this.selected]?.position ?? new T.Vector3());
+      this.camera.position.copy(target).add(new T.Vector3(3, 3, 6));
+    }
+    this.orbit.update();
+    this.cameraMode(view);
+    this.dirty = true;
+  }
+  setScene(cfg: Scene) {
+    const reuse =
+      this.cfg &&
+      this.cfg.terrain === cfg.terrain &&
+      JSON.stringify(this.cfg.obstacles) === JSON.stringify(cfg.obstacles);
+    this.cfg = cfg;
+    const canyon = cfg.terrain === "canyon";
+    this.tagLayer.replaceChildren();
+    if (reuse) {
+      for (const g of this.vehicles) this.root.remove(g);
+      if (this.vehicles.length) clear(this.vehicles[0]);
+    } else {
+      clear(this.root);
+      this.scene.background = new T.Color(canyon ? 0x9fd3f2 : 0xcedce3);
+      this.scene.fog = new T.FogExp2(
+        canyon ? 0xfdebd6 : 0xd9e6ed,
+        canyon ? 0.013 : 0.008,
+      );
+      this.plane = ground(canyon, this.layers.grid);
+      this.root.add(this.plane);
+      if (canyon) {
+        this.root.add(desert());
+        const sky = new T.Mesh(
+          new T.SphereGeometry(1200, 32, 16),
+          new T.ShaderMaterial({
+            side: T.BackSide,
+            depthWrite: false,
+            vertexShader: `varying vec3 v;
+      void main(){v=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+            fragmentShader: `varying vec3 v;
+      void main(){
+        vec3 d=normalize(v-cameraPosition);
+        vec3 col=mix(vec3(0.96,0.89,0.74), vec3(0.24,0.62,0.96),smoothstep(-0.095,0.12,d.y));
+        gl_FragColor=vec4(col,1.0);
+        #include <colorspace_fragment>
+      }`,
+          }),
+        );
+        sky.renderOrder = -100;
+        this.root.add(sky);
+      }
+      this.objects = cfg.obstacles.map(obstacle);
+      for (const obj of this.objects) this.root.add(obj);
+    }
+    const prototype = aircraft();
+    this.vehicles = cfg.drones.map((d) => {
+      const g = prototype.clone();
+      g.position.copy(xyz(d.start));
+      g.rotation.y = d.yaw;
+      return g;
+    });
+    this.tags = cfg.drones.map((d, i) => {
+      const el = document.createElement("button");
+      el.textContent = d.id;
+      el.className = "airTag";
+      el.onclick = () => this.select(i);
+      this.tagLayer.append(el);
+      return el;
+    });
+    for (const o of this.vehicles) this.root.add(o);
+    this.frame = undefined;
+    this.routeTags = [];
+    this.trails = cfg.drones.map(() => []);
+    this.clock = -1;
+    clear(this.trailObjects);
+    clear(this.route);
+    cfg.waypoints.forEach((w, i) => {
+      const p = xyz(w);
+      const el = document.createElement("button");
+      this.tagLayer.append(el);
+      el.className = "routeTag";
+      el.textContent = String(i + 1).padStart(2, "0");
+      el.onclick = () => this.edit(i);
+      this.routeTags.push(el);
+      this.route.add(
+        line([p, new T.Vector3(w[0], 0.01, -w[1])], 0xffffff, true),
+      );
+      const circle = ring(0.45, 0.08, 0.03, 0xffb436);
+      circle.position.set(w[0], 0.03, -w[1]);
+      this.route.add(circle);
+    });
+    if (cfg.waypoints.length) {
+      const pts = [cfg.drones[0].start, ...cfg.waypoints].map(xyz);
+      if (cfg.loop) pts.push(pts[1]);
+      this.route.add(line(pts, 0xfff6cf, true, false));
+    }
+    this.selectObject(-1);
+    this.dirty = true;
+  }
+  selectObject(i: number) {
+    this.focusObstacle = i;
+    clear(this.corners);
+    const o = this.objects[i];
+    if (o) {
+      const corners = new T.BoxHelper(o, 0x07ffd2);
+      corners.material.depthTest = false;
+      corners.renderOrder = 15;
+      this.corners.add(corners);
+    }
+    this.dirty = true;
+  }
+  setLayer(key: Layer, value: boolean) {
+    this.layers[key] = value;
+    if (key === "grid" && this.plane) {
+      this.root.remove(this.plane);
+      clear(this.plane);
+      this.plane = ground(this.cfg.terrain === "canyon", value);
+      this.root.add(this.plane);
+    }
+    if (key === "shadows") this.sun.castShadow = value;
+    this.dirty = true;
+  }
+  update(f: Frame) {
+    this.frame = f;
+    this.dirty = true;
+    f.drones.forEach((d, i) => {
+      const m = this.vehicles[i];
+      if (!m) return;
+      m.position.copy(xyz(d.position));
+      for (const part of m.children) {
+        if (part.name === "rotor")
+          part.rotation.y = part.userData.spin * f.time * 23;
+      }
+      const [a, b, c] = d.rpy;
+      m.rotation.set(a, c, -b, "YZX");
+    });
+    if (f.time - this.clock >= 0.08 || f.time < this.clock) {
+      this.trailsChanged = true;
+      this.clock = f.time;
+      this.trails.forEach((pts, i) => {
+        if (!f.time) pts.length = 0;
+        pts.push(this.vehicles[i].position.clone());
+        if (pts.length > 240) pts.shift();
+      });
+    }
+    this.cloudChanged = true;
+  }
+  // Build GPU geometry only for the latest visible frame. Trail samples are
+  // still collected in simulation time, independently of the display limit.
+  private refreshGeometry() {
+    if (this.trailsChanged) {
+      clear(this.trailObjects);
+      this.trails.forEach((pts, i) => {
+        if (pts.length >= 2)
+          this.trailObjects.add(
+            line(pts, i === this.selected ? 0x10ffc1 : 0xfff5e7),
+          );
+      });
+      this.trailsChanged = false;
+    }
+    const f = this.frame;
+    if (this.cloudChanged && this.layers.cloud && f?.detail?.points) {
+      this.cloudChanged = false;
+      const origin = xyz(f.detail.origin);
+      this.cloud.geometry.dispose();
+      this.cloud.geometry = new T.BufferGeometry().setFromPoints(
+        f.detail.points.map((p: V) => xyz(p).add(origin)),
+      );
+    }
+  }
+  render() {
+    const active = this.vehicles[this.selected];
+    if (!active) return;
+    this.refreshGeometry();
+    if (this.view === "follow") {
+      this.camera.position.add(active.position.clone().sub(this.orbit.target));
+      this.orbit.target.copy(active.position);
+      this.orbit.update();
+    }
+    this.camera.updateMatrixWorld();
+    const distance = this.orbit.getDistance();
+    // Recede the haze with the camera so the entire planning area stays legible.
+    const canyon = this.cfg.terrain === "canyon";
+    const fog = this.scene.fog as T.FogExp2;
+    fog.density = Math.min(canyon ? 0.009 : 0.006, 0.31 / distance);
+    this.largeGrid.visible = distance > 100 && this.layers.grid;
+    this.scaleNote.hidden = distance < 180;
+    this.scaleNote.textContent =
+      `${MAP_HALF * 2} × ${MAP_HALF * 2} m` +
+      (this.layers.grid ? "  ·  50 m / 格" : "");
+    this.tagLayer.classList.toggle("distant", distance > 108);
+    const center = this.orbit.target;
+    const nearEdge =
+      Math.max(Math.abs(center.x), Math.abs(center.z)) > MAP_HALF - 65;
+    this.boundary.visible = distance > 100 || nearEdge;
+    this.boundary.material.depthTest = this.orbit.getPolarAngle() > 0.15;
+    const span = Math.max(36, distance * 0.62);
+    this.sun.target.position.set(center.x, 0, center.z);
+    this.sun.position
+      .set(-19, 32, 11)
+      .multiplyScalar(span / 28)
+      .add(this.sun.target.position);
+    const shadow = this.sun.shadow.camera;
+    if (shadow.right !== span) {
+      Object.assign(shadow, {
+        top: span,
+        right: span,
+        left: -span,
+        bottom: -span,
+        far: 3.5 * span,
+      });
+      shadow.updateProjectionMatrix();
+    }
+    this.route.visible = this.mode === "route" || this.layers.paths;
+    this.trailObjects.visible = this.layers.trails;
+    this.corners.visible = this.mode === "map";
+    this.cloud.visible = this.layers.cloud && !!this.frame?.detail?.points;
+    this.marker.visible = this.drop.visible = this.mode !== "map";
+    this.marker.position.copy(active.position);
+    this.marker.position.y -= 0.37;
+    this.drop.position.copy(this.marker.position);
+    this.drop.scale.y = Math.max(0.01, this.marker.position.y - 0.025);
+    const place = (el: HTMLElement, p: T.Vector3, visible: boolean) => {
+      p.project(this.camera);
+      el.hidden = !visible || p.z > 1 || p.z < -1;
+      el.style.left = (p.x + 1) * 50 + "%";
+      el.style.top = (1 - p.y) * 50 + "%";
+    };
+    this.tags.forEach((el, i) => {
+      el.className = "airTag" + (i === this.selected ? " chosen" : "");
+      place(
+        el,
+        this.vehicles[i].position.clone().addScaledVector(UP, 0.5),
+        this.layers.labels && this.mode !== "route",
+      );
+    });
+    this.routeTags.forEach((el, i) =>
+      place(el, xyz(this.cfg.waypoints[i]), this.route.visible),
+    );
+    const compass = this.host.parentElement?.querySelector(
+      ".compass",
+    ) as HTMLElement;
+    if (compass)
+      compass.style.transform =
+        "rotate(" + (this.orbit.getAzimuthalAngle() * 180) / Math.PI + "deg)";
+    this.renderer.render(this.scene, this.camera);
+  }
+  dispose() {
+    cancelAnimationFrame(this.raf);
+    this.observer.disconnect();
+    this.orbit.dispose();
+    clear(this.scene);
+    this.sun.shadow.dispose();
+    this.renderer.dispose();
+    this.host.replaceChildren();
+  }
+}
+export function portrait(canvas: HTMLCanvasElement) {
+  const scene = new T.Scene(),
+    renderer = new T.WebGLRenderer({ canvas, alpha: true, antialias: true });
+  renderer.setSize(560, 280, false);
+  const camera = new T.OrthographicCamera(-1.84, 1.84, 0.92, -0.92, 0.01, 30);
+  camera.position.set(3.4, 2.27, 5);
+  camera.lookAt(0, 0, 0);
+  scene.add(new T.HemisphereLight(0xffffff, 0xc3dbf0, 2.1));
+  const l = new T.DirectionalLight(0xffffff, 2.7);
+  l.position.set(4, 6, -1);
+  scene.add(l);
+  const rim = new T.DirectionalLight(0x89deff, 3);
+  rim.position.set(-3, 3, -4);
+  scene.add(rim);
+  const model = aircraft();
+  model.children.forEach((m) => {
+    if (m instanceof T.Mesh && m.material.transparent)
+      m.material.color.setHex(0x98b3c9);
+  });
+  scene.add(model);
+  renderer.render(scene, camera);
+  return () => {
+    clear(scene);
+    renderer.dispose();
+  };
+}
