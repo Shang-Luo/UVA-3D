@@ -94,6 +94,7 @@ export const terrains = {
   yard: "物流园区",
   slalom: "错列墙避障",
   beacon: "单机信标导航",
+  vertical: "高低穿越",
 };
 export const kinds = {
   box: "长方体",

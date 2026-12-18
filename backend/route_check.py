@@ -1,20 +1,17 @@
-"""Static mission feasibility for the editor only. No data goes to Navigator."""
+"""Editor-only clearance of a stationary aircraft at a waypoint."""
 
 import math
-from functools import lru_cache
+from collections import deque
 
 import numpy as np
 from pydantic import Field, model_validator
 
-from .beacon import CELL, CLEARANCE
 from .geometry import REACH, REST_HEIGHT, World
 from .model import MAP_HALF, Model, Scene, Waypoint
-from .planner import plan_leg
 
-# Enclose all rotors for every yaw. Match the vertical band of the LiDAR planner.
+# The preview and validation use the same rotor envelope for every yaw.
 HALF_HEIGHT = 0.32
-SCAN_RADIUS = CELL * max(math.hypot(x, y) for x, y in CLEARANCE)
-BEACON_MARGIN = np.array([SCAN_RADIUS, SCAN_RADIUS, HALF_HEIGHT])
+STATIONARY = np.zeros(3)
 
 
 class RouteRequest(Model):
@@ -41,24 +38,58 @@ class RouteRequest(Model):
         return self
 
 
-def landing_site(world, start, goal, radius, altitude):
-    """Check the descent column. A clear patch inside the pad also works."""
-    active = world.centers[:, 2] - world.half[:, 2] <= altitude + HALF_HEIGHT
-    low = world.centers[active, :2] - world.half[active, :2] - SCAN_RADIUS
-    high = world.centers[active, :2] + world.half[active, :2] + SCAN_RADIUS
-    if not ((goal[:2] >= low) & (goal[:2] <= high)).all(axis=1).any():
-        return goal[:2]
-    # Alternative touchdown cells use exactly the launch-relative beacon grid.
-    n = math.ceil(radius / CELL)
-    square = np.mgrid[-n : n + 1, -n : n + 1].reshape(2, -1).T
-    cells = start[:2] + (square + np.rint((goal[:2] - start[:2]) / CELL)) * CELL
-    dist = np.linalg.norm(cells - goal[:2], axis=1)
-    legal = (dist <= radius - 0.08) & (np.abs(cells) <= MAP_HALF).all(axis=1)
-    for a, b in zip(low, high):
-        legal &= ~((cells >= a) & (cells <= b)).all(axis=1)
-        if not legal.any():
-            return None
-    return cells[np.argmin(np.where(legal, dist, np.inf))] if legal.any() else None
+def conflicts(world, centers):
+    """Test occupancy at the displayed pose, with no incoming or outgoing leg."""
+    below = np.flatnonzero(centers[:, 2] <= HALF_HEIGHT)
+    if below.size:
+        return f"{world.ids[below[0]]} 离地空间不足"
+    near = (
+        np.abs(centers[:, None] - world.centers)
+        <= world.half + [REACH, REACH, HALF_HEIGHT]
+    ).all(axis=2)
+    for i, j in zip(*np.nonzero(near)):
+        if world.sweep_part(j, centers[i], STATIONARY, REACH, HALF_HEIGHT):
+            return f"{world.ids[i]} 与 {world.objects[j].id} 重叠"
+    return ""
+
+
+def touchdown_center(world, center, radius):
+    """Check only static rest poses inside the pad, never a descent path."""
+    near = np.flatnonzero(
+        (
+            np.abs(world.centers - center)
+            <= world.half + [radius + REACH, radius + REACH, HALF_HEIGHT]
+        ).all(axis=1)
+    )
+
+    def occupied(j, x, y):
+        return world.sweep_part(
+            j, np.array([x, y, REST_HEIGHT]), STATIONARY, REACH, HALF_HEIGHT
+        )
+
+    # Refine just the boundary of the obstructed region. All collision
+    # primitives are convex, so a single obstacle covering all four corners
+    # of a square also covers its interior.
+    queue = deque([(0.0, 0.0, radius)])
+    while queue:
+        dx, dy, h = queue.popleft()
+        if math.hypot(max(0, abs(dx) - h), max(0, abs(dy) - h)) > radius:
+            continue
+        x, y = center[0] + dx, center[1] + dy
+        if max(abs(x), abs(y)) > MAP_HALF + h:
+            continue
+        scale = radius / max(radius, math.hypot(dx, dy))
+        a, b = np.clip(center[:2] + np.array([dx, dy]) * scale, -MAP_HALF, MAP_HALF)
+        blocker = next((j for j in near if occupied(j, a, b)), None)
+        if blocker is None:
+            return (a, b, REST_HEIGHT)
+        if h <= 0.01 or all(
+            occupied(blocker, x + i, y + j) for i in (-h, h) for j in (-h, h)
+        ):
+            continue
+        r = h / 2
+        queue.extend((dx + i, dy + j, r) for i in (-r, r) for j in (-r, r))
+    return None
 
 
 def check_route(req: RouteRequest):
@@ -66,119 +97,78 @@ def check_route(req: RouteRequest):
     world = World(scene)
     starts = np.array([d.start for d in scene.drones], float)
     offsets = starts - starts[0]
-    points = [
-        w
-        if isinstance(w, Waypoint)
-        else Waypoint(kind="transit", position=w, radius=0.4)
-        for w in scene.waypoints
-    ]
-    goals = np.array([w.position for w in points], float)
-    beacon = scene.algorithm == "beacon"
-
-    # Cache unchanged legs during the one-dimensional boundary search.
-    @lru_cache(maxsize=512)
-    def leg(source, destination, landing):
-        start = np.array(source)
-        goal = np.array(destination)
-        formation = start + offsets
-        ends = goal + offsets
-        below = np.flatnonzero(ends[:, 2] <= HALF_HEIGHT)
-        if below.size:
-            return f"{world.ids[below[0]]} 离地空间不足"
-        if scene.algorithm == "formation":
-            # Direct flight must clear the entire segment for every follower.
-            delta = goal - start
-            mid = (ends + formation) * 0.5
-            near = (
-                np.abs(mid[:, None] - world.centers)
-                <= world.half + np.abs(delta) * 0.5 + [REACH, REACH, HALF_HEIGHT]
-            ).all(axis=2)
-            for i, j in zip(*np.nonzero(near)):
-                if world.sweep_part(j, formation[i], delta, REACH, HALF_HEIGHT):
-                    return f"{world.ids[i]} 直飞路径与 {world.objects[j].id} 冲突"
-        else:
-            # The editor uses the static map to find a geometric witness. The
-            # beacon controller itself must still discover the route by LiDAR.
-            options = (
-                {"margin": BEACON_MARGIN, "floor": 0 if landing else None}
-                if beacon
-                else {}
-            )
-            if not plan_leg(world, formation, goal, **options):
-                return "没有满足净空要求的通路"
-        return ""
-
     a, b = world.pairs
-    separation = np.abs(starts[a] - starts[b])
-    overlap = (np.linalg.norm(separation[:, :2], axis=1) <= 2 * REACH) & (
-        separation[:, 2] <= 2 * HALF_HEIGHT
+    separation = np.abs(offsets[a] - offsets[b])
+    overlap = np.flatnonzero(
+        (np.linalg.norm(separation[:, :2], axis=1) <= 2 * REACH)
+        & (separation[:, 2] <= 2 * HALF_HEIGHT)
     )
 
-    def evaluate():
-        pos = goals[req.index].copy() if req.index >= 0 else None
-        approach = None
-        if pos is not None and points[req.index].kind == "land":
-            pos[2] = REST_HEIGHT
+    def evaluate(index, position):
+        point = scene.waypoints[index]
+        landing = isinstance(point, Waypoint) and point.kind == "land"
+        centers = position + offsets
+        if landing:
+            centers[:, 2] = REST_HEIGHT
+        if overlap.size:
+            k = overlap[0]
+            reason = f"{world.ids[a[k]]} 与 {world.ids[b[k]]} 的占用范围重叠"
+        elif landing:
+            candidate = touchdown_center(world, centers[0], point.radius)
+            reason = "降落范围内没有足够的着地空间" if candidate is None else ""
+            if candidate is not None:
+                centers[0] = candidate
+        else:
+            reason = conflicts(world, centers)
+        return {
+            "valid": not reason,
+            "reason": reason,
+            "position": position.tolist(),
+            "centers": centers.tolist(),
+            "radius": REACH,
+            "halfHeight": HALF_HEIGHT,
+            "limited": False,
+        }
 
-        def result(reason=""):
-            return {
-                "valid": not reason,
-                "reason": reason,
-                "position": goals[req.index].tolist() if req.index >= 0 else None,
-                "centers": (pos + offsets).tolist() if pos is not None else [],
-                "approach": approach,
-                "radius": REACH,
-                "halfHeight": HALF_HEIGHT,
-                "limited": False,
-            }
+    def coordinates(index):
+        point = scene.waypoints[index]
+        return np.array(point.position if isinstance(point, Waypoint) else point, float)
 
-        if overlap.any():
-            k = int(np.flatnonzero(overlap)[0])
-            return result(f"{world.ids[a[k]]} 与 {world.ids[b[k]]} 的占用范围重叠")
-        start = starts[0].copy()
-        previous_land = False
-        indices = list(range(len(points)))
-        if scene.loop and len(points) > 1:
-            indices.append(0)
-        for j in indices:
-            point = points[j]
-            goal = goals[j].copy()
-            land = point.kind == "land"
-            if previous_land:
-                start[2] = 2.5 if land else min(2.5, goal[2])
-            if land:
-                goal[2] = max(2.5, start[2])
-                pad = landing_site(world, starts[0], goal, point.radius, goal[2])
-                if j == req.index:
-                    approach = float(goal[2])
-                if pad is None:
-                    return result(f"航点 {j + 1} 降落范围内没有可用的垂直通道")
-                goal[:2] = pad
-                if j == req.index:
-                    pos[:2] = pad
-            reason = leg(tuple(start), tuple(goal), land)
-            if reason:
-                return result(f"航点 {j + 1} · {reason}")
-            start = goal
-            previous_land = land
-        return result()
+    if req.index < 0:
+        # Explicit batch check with no selected point. Each test is independent.
+        reason = ""
+        for index in range(len(scene.waypoints)):
+            result = evaluate(index, coordinates(index))
+            if not result["valid"]:
+                reason = f"航点 {index + 1} · " + result["reason"]
+                break
+        return {
+            "valid": not reason,
+            "reason": reason,
+            "position": None,
+            "centers": [],
+            "radius": REACH,
+            "halfHeight": HALF_HEIGHT,
+            "limited": False,
+        }
 
-    answer = evaluate()
+    goal = coordinates(req.index)
+    answer = evaluate(req.index, goal)
     if answer["valid"] or req.axis is None:
         return answer
-    # Snapping is atomic. For free motion retreat toward the start, keeping
-    # the farthest validated position on this axis to centimetre precision.
-    target = goals[req.index, req.axis]
+    # Grid moves are atomic. For free motion test only the candidate pose
+    # while retreating to the last valid centimetre on the dragged axis.
+    target = goal[req.axis]
     origin = req.origin
-    goals[req.index, req.axis] = origin
-    best = evaluate()
+    goal[req.axis] = origin
+    best = evaluate(req.index, goal)
     if not req.snap and best["valid"]:
         sign = 1 if target > origin else -1
         low, high = 0, math.ceil(abs(target - origin) * 100)
         while high - low > 1:
             step = (low + high) // 2
-            goals[req.index, req.axis] = round(origin + sign * step / 100, 8)
-            trial = evaluate()
+            goal[req.axis] = round(origin + sign * step / 100, 8)
+            trial = evaluate(req.index, goal)
             if trial["valid"]:
                 low, best = step, trial
             else:

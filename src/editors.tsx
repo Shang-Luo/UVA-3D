@@ -381,12 +381,12 @@ export function RouteDetails({
               <Plane />
               <strong>
                 {!clearance
-                  ? "检查航线中…"
+                  ? "检查航点净空…"
                   : !clearance.valid
-                    ? "航线受阻"
+                    ? "航点净空不足"
                     : clearance.limited
                       ? "移动受限"
-                      : "航线净空检查通过"}
+                      : "航点净空充足"}
               </strong>
             </div>
             {clearance && (
@@ -398,11 +398,7 @@ export function RouteDetails({
                     " m"}
               </small>
             )}
-            {clearance?.approach != null && (
-              <small>
-                着陆通道 · 进场高度 {clearance.approach.toFixed(2)} m
-              </small>
-            )}
+            <small>仅检查该点的机体占用空间，飞行路径由算法规划。</small>
           </div>
           <h4>航点 {i + 1} · 位置</h4>
           {solo && (
@@ -568,8 +564,8 @@ export function Algorithms({
                     {
                       [
                         "保持队形直飞航点，不主动避障",
-                        "按静态地图规划整队绕行路线，限速 3 m/s",
-                        "仅用当前信标与激光雷达寻路，限速 2 m/s",
+                        "按静态地图规划三维绕行路线，限速 3 m/s",
+                        "仅用当前信标与激光雷达三维寻路，限速 2 m/s",
                         "速度指令归零，保持悬停",
                         "调用 step(state)，每秒更新 10 次",
                       ][i]

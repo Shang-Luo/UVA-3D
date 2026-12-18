@@ -29,7 +29,7 @@ def mission(start, goals, obstacles, algorithm="formation"):
 
 class RouteTests(unittest.TestCase):
     def test_templates_and_no_points(self):
-        for name in ("grid", "canyon", "yard", "slalom", "beacon"):
+        for name in ("grid", "canyon", "yard", "slalom", "beacon", "vertical"):
             s = demo(name)
             preview = check(s)
             self.assertTrue(preview["valid"], (name, preview))
@@ -54,10 +54,53 @@ class RouteTests(unittest.TestCase):
         s.obstacles.clear()
         self.assertEqual(check(s, axis=0, origin=2)["position"], [-1, 1, 3])
 
-    def test_follower_only_collision_in_the_middle_of_a_leg(self):
-        s = mission((0, -5, 3), [(0, 5, 3)], [wall(4, 0, rotation=(15, 20, 30))])
+    def test_only_the_selected_pose_matters_even_in_a_loop(self):
+        # A wall is on the incoming leg, the second point is inside it.
+        for mode in ("formation", "avoid", "beacon", "custom", "hover"):
+            s = mission((0, -5, 3), [(0, 5, 3), (0, 0, 3)], [wall(0, 0)], mode)
+            s.loop = True
+            self.assertTrue(check(s)["valid"], mode)
+            self.assertFalse(check(s, 1)["valid"], mode)
+            self.assertIn("航点 2", check(s, -1)["reason"])
+            # Placing the point across a wall is valid regardless of the
+            # intervening geometry and the previous cursor position.
+            for snap in (True, False):
+                result = check(s, axis=1, origin=-5, snap=snap)
+                self.assertTrue(result["valid"])
+                self.assertFalse(result["limited"])
+                self.assertEqual(result["position"], [0, 5, 3])
+
+    def test_container_near_beacon_does_not_apply_planning_margin(self):
+        s = mission(
+            (-2.2, -7, 2.5),
+            [Waypoint(kind="transit", position=(-2.2, -1.5, 2.5), radius=0.4)],
+            [
+                Obstacle(
+                    id="CARGO",
+                    kind="container",
+                    x=-2.2,
+                    y=-3.6,
+                    z=0,
+                    w=6.06,
+                    d=2.44,
+                    h=2.59,
+                )
+            ],
+            "beacon",
+        )
         self.assertTrue(check(s)["valid"])
+        s.waypoints[0].position = (-2.2, -1.9, 2.5)
+        self.assertIn("CARGO", check(s)["reason"])
+        s.waypoints[0].position = (-2.2, -3.6, 3.0)
+        self.assertTrue(check(s)["valid"])
+        s.waypoints[0].position = (-2.2, -3.6, 2.8)
+        self.assertFalse(check(s)["valid"])
+
+    def test_follower_clearance_uses_the_formation_only_at_the_target(self):
+        s = mission((0, -5, 3), [(0, 5, 3)], [wall(4, 0, rotation=(15, 20, 30))])
         s.drones.append(Aircraft(id="B", start=(4, -5, 3)))
+        self.assertTrue(check(s)["valid"])
+        s.obstacles[0].y = 5
         preview = check(s)
         self.assertFalse(preview["valid"])
         self.assertIn("B ", preview["reason"])
@@ -65,25 +108,7 @@ class RouteTests(unittest.TestCase):
         s.drones[1].start = (0.9, -5, 3)
         self.assertIn("重叠", check(s)["reason"])
 
-    def test_checks_distant_legs_and_loop_back(self):
-        s = mission((-5, -6, 3), [(-5, -5, 3), (5, -5, 3), (5, 5, 3)], [wall(0, 0)])
-        self.assertTrue(check(s)["valid"])
-        s.loop = True
-        self.assertFalse(check(s)["valid"])
-        s.loop = False
-        s.obstacles = [wall(5, 0)]
-        self.assertIn("航点 3", check(s)["reason"])
-
-    def test_obstacle_avoidance_is_checked_using_detours(self):
-        s = demo("slalom")
-        self.assertTrue(check(s)["valid"])
-        s.algorithm = "formation"
-        self.assertFalse(check(s)["valid"])
-        s.algorithm = "avoid"
-        s.obstacles.append(wall(0, 10))
-        self.assertFalse(check(s)["valid"])
-
-    def test_landing_preview_checks_vertical_path_and_an_alternative_touchdown(self):
+    def test_landing_tests_the_rest_pose_inside_the_pad_not_the_descent(self):
         s = mission(
             (0, -5, 2.5),
             [
@@ -93,16 +118,20 @@ class RouteTests(unittest.TestCase):
             [Obstacle(kind="box", id="ROOF", x=0, y=0, z=0.9, w=0.6, d=0.6, h=0.3)],
             "beacon",
         )
-        self.assertFalse(check(s)["valid"])
+        preview = check(s)
+        self.assertTrue(preview["valid"])
+        self.assertEqual(preview["centers"], [[0, 0, REST_HEIGHT]])
         with self.assertRaises(ValidationError):
             check(s, axis=2, origin=1)
+        s.obstacles[0].z = 0
+        self.assertFalse(check(s)["valid"])
         s.waypoints[0].radius = 3
         preview = check(s)
         self.assertTrue(preview["valid"])
-        self.assertEqual(preview["approach"], 2.5)
         x, y, z = preview["centers"][0]
         self.assertAlmostEqual(z, REST_HEIGHT)
-        self.assertTrue(0.3 < math.hypot(x, y) < 3)
+        self.assertTrue(0.3 < math.hypot(x, y) <= 3)
         self.assertEqual(preview["position"], [0, 0, 0])
         s.obstacles.append(wall(0, 6))
-        self.assertFalse(check(s)["valid"])
+        self.assertTrue(check(s)["valid"])
+        self.assertFalse(check(s, 1)["valid"])

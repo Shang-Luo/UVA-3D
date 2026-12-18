@@ -208,3 +208,51 @@ class BeaconTest(unittest.TestCase):
             other["drones"][0]["sensors"]["lidar"][key] = value
             with self.assertRaises(ValidationError):
                 Scene.model_validate(other)
+
+    def test_vertical_passage_replans_without_world_access(self):
+        with patch(
+            "backend.engine.plan_leg", side_effect=AssertionError("map supplied")
+        ):
+            scene = demo("vertical")
+            self.assertEqual(len(scene.waypoints), 1)
+            self.assertEqual(scene.drones[0].start[2], scene.waypoints[0].position[2])
+            e = Engine(scene)
+            self.assertGreater(max(z for _, _, z in e.snapshot()["plan"]), 3)
+            crossed = []
+            plans = []
+            for _ in range(16 * HZ):
+                if not e.advance():
+                    break
+                if e.tick % 20 == 0:
+                    crossed.append(e.pos[0].copy())
+                    plans.extend(e.plan)
+            self.assertIsNone(e.contact)
+            self.assertFalse(e.blocked)
+            self.assertTrue(e.finished)
+            self.assertGreater(min(crossed, key=lambda p: abs(p[1] + 2.5))[2], 3.32)
+            self.assertLess(min(crossed, key=lambda p: abs(p[1] - 2.5))[2], 1.68)
+            self.assertLess(min(z for _, _, z in plans), 1.68)
+            self.assertLess(max(abs(p[0]) for p in crossed), 1.0)
+            self.assertLessEqual(np.linalg.norm(e.broadcast(e.pos[0]).relative), 0.4)
+
+    def test_beacon_near_container_uses_reachable_part_of_sphere(self):
+        s = demo("beacon")
+        s.drones[0].start = (-2.2, -7, 2.5)
+        w = Waypoint(kind="transit", position=(-2.2, -1.5, 2.5), radius=0.4)
+        s.waypoints = [w]
+        s.obstacles = [
+            Obstacle(
+                id="CARGO",
+                kind="container",
+                x=-2.2,
+                y=-3.6,
+                z=0,
+                w=6.06,
+                d=2.44,
+                h=2.59,
+            )
+        ]
+        e = Engine(s)
+        self.run_until_end(e, 15)
+        self.assertLessEqual(np.linalg.norm(e.pos[0] - w.position), w.radius)
+        np.testing.assert_allclose(e.nav.goal + e.starts[0], w.position)

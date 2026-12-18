@@ -879,17 +879,19 @@ function App() {
   const enabled = Object.keys(names).filter((k) => sensors[k]?.enabled);
   const status = !client.ready
     ? "连接中"
-    : frame?.contact
-      ? "发生碰撞"
-      : frame?.blocked
-        ? "无安全通路"
-        : frame?.finished
-          ? "任务完成"
-          : !client.playing
-            ? frame?.time
-              ? "已暂停"
-              : "就绪"
-            : "运行中";
+    : mode === "route"
+      ? "航点编辑"
+      : frame?.contact
+        ? "发生碰撞"
+        : frame?.blocked
+          ? "无安全通路"
+          : frame?.finished
+            ? "任务完成"
+            : !client.playing
+              ? frame?.time
+                ? "已暂停"
+                : "就绪"
+              : "运行中";
   return (
     <div
       className={"app " + (full ? "full " : "") + (side ? "show-" + side : "")}
@@ -1333,7 +1335,7 @@ function App() {
                   <AlertTriangle /> 无安全通路，请调整障碍物或航点
                 </div>
               )}
-              {frame.contact && (
+              {frame.contact && mode === "sim" && (
                 <div className="warning">
                   <AlertTriangle />
                   {frame.contact.join(" · ")} 发生碰撞，仿真已停止
@@ -1664,6 +1666,13 @@ function App() {
                     单架无人机仅接收当前航点的相对位置和激光雷达回波。它需要绕过两道错列墙，经过中途点，在第一个降落点着陆，自动复飞绕过圆柱，最后在第二个降落点停机。播放时可切换至「点云地图」。
                   </p>
                 )}
+                {chooseTerrain === "vertical" && (
+                  <p>
+                    单机从 2.5 米高处飞向同高的唯一航点。前方有一堵 3
+                    米高的矮墙，后方横梁距地 2
+                    米。点击播放，观察无人机如何根据雷达回波先爬升、再下降，穿过横梁下方后回到目标高度。
+                  </p>
+                )}
                 {chooseTerrain === "slalom" && (
                   <p>
                     三架无人机保持队形，前往 18
@@ -1688,7 +1697,8 @@ function App() {
                     replaceWorkspace();
                     if (
                       chooseTerrain === "slalom" ||
-                      chooseTerrain === "beacon"
+                      chooseTerrain === "beacon" ||
+                      chooseTerrain === "vertical"
                     ) {
                       go("sim");
                       w.setLayer("paths", true);

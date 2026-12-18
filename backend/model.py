@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 DIMENSIONS = json.loads(Path(__file__).with_name("dimensions.json").read_text())
 AIRFRAME = DIMENSIONS["aircraft"]
 SIZES = DIMENSIONS["obstacles"]
-Terrain = Literal["canyon", "yard", "grid", "slalom", "beacon"]
+Terrain = Literal["canyon", "yard", "grid", "slalom", "beacon", "vertical"]
 HZ = 200
 RATES = dict(
     tof=20,
@@ -137,7 +137,7 @@ class Scene(Model):
     vision: Sensor = Field(default_factory=lambda: Sensor(enabled=False, hz=30))
     cruise: float = Field(default=2.5, ge=0.1, le=10)
     loop: bool = True
-    algorithm: Literal["formation", "avoid", "hover", "custom", "beacon"] = "formation"
+    algorithm: Literal["formation", "avoid", "hover", "custom", "beacon"] = "avoid"
 
     @model_validator(mode="after")
     def distinct(self):
@@ -197,6 +197,20 @@ def demo(terrain="canyon", *, original=False, previous=False):
                 d=d,
                 h=h,
             )
+        )
+
+    if terrain == "vertical":
+        # Equal launch/goal altitudes, with no intermediate climb instructions.
+        add("box", 0, -2.5, 8, 1, 3)
+        add("box", 0, 2.5, 8, 1, 4, z=2)
+        return Scene(
+            terrain=terrain,
+            drones=[Aircraft(id="UAV-01", start=(0, -6, 2.5), yaw=pi / 2)],
+            obstacles=obstacles,
+            waypoints=[Waypoint(kind="transit", position=(0, 6, 2.5), radius=0.4)],
+            cruise=2,
+            loop=False,
+            algorithm="beacon",
         )
 
     if terrain == "beacon":
@@ -353,6 +367,7 @@ def demo(terrain="canyon", *, original=False, previous=False):
                         add("column", x + 12, y + 4, 2.4, 2.4, 8)
     return Scene(
         terrain=terrain,
+        algorithm="formation" if legacy else "avoid",
         drones=drones,
         obstacles=obstacles,
         waypoints=(

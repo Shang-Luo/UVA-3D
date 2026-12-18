@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PATTERNS = (
     "README.md",
     "docs/beacon.png",
+    "docs/vertical.png",
+    "docs/vertical-cloud.png",
     "docs/waypoint-tools.png",
     "docs/container-rotation.png",
     "docs/box-resize.png",

@@ -59,7 +59,7 @@ export class DronePreview extends T.Group {
       const [body, tube, low, high] = g.children;
       body.rotation.y = drones[i].yaw;
       const bottom = Math.max(-z + 0.012, -check.halfHeight);
-      const top = (check.approach ?? z) + check.halfHeight - z;
+      const top = check.halfHeight;
       tube.scale.set(check.radius, top - bottom, check.radius);
       tube.position.y = (top + bottom) / 2;
       low.position.y = bottom;

@@ -775,6 +775,10 @@ export class World {
       target.set(0, 2, 0);
       this.camera.position.set(0, 33, 12);
     }
+    if (this.cfg?.terrain === "vertical") {
+      target.set(0, 2.65, 0);
+      this.camera.position.set(16, 4.15, 1.45);
+    }
     if (view === "overview") {
       // The short screen axis always spans 48 degrees, including on portrait displays.
       target.set(0, 0, 0);
@@ -1158,7 +1162,7 @@ export class World {
     this.beaconRing.visible = this.pointMap.mesh.visible = mapping;
     this.route.visible =
       !mapping && (this.mode === "route" || this.layers.paths);
-    this.planned.visible = this.mode === "route" || this.layers.paths;
+    this.planned.visible = this.mode !== "route" && this.layers.paths;
     this.trailObjects.visible = this.layers.trails;
     this.corners.visible = this.mode === "map";
     this.cloud.visible =

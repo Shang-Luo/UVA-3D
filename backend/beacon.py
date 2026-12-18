@@ -4,18 +4,15 @@ A stationary transmitter gives a fresh relative fix at each scan. Differencing
 fixes from the *same* transmitter registers returns without a GPS or scene map.
 """
 
-import heapq
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
-CELL = 0.25
+from .voxel_planner import CELL, Z_LIMIT, VoxelMap, cell
+
 VOXEL = 0.15
 MAX_POINTS = 40000
-MOVES = [(x, y, math.hypot(x, y)) for x in (-1, 0, 1) for y in (-1, 0, 1) if x or y]
-# Dilate measured surfaces for rotors, sampling gaps, tracking and rounding.
-CLEARANCE = [(x, y) for x in range(-5, 6) for y in range(-5, 6) if x * x + y * y <= 20]
 
 
 @dataclass(frozen=True)
@@ -23,58 +20,6 @@ class Signal:
     relative: tuple[float, float, float]
     kind: str
     radius: float
-
-
-def cell(p):
-    return round(p[0] / CELL), round(p[1] / CELL)
-
-
-def clear(a, b, occupied):
-    n = max(1, math.ceil(math.dist(a, b) * 3))
-    return all(
-        (round(a[0] + (b[0] - a[0]) * i / n), round(a[1] + (b[1] - a[1]) * i / n))
-        not in occupied
-        for i in range(1, n + 1)
-    )
-
-
-def path(start, goal, occupied):
-    """Bounded A* through currently unoccupied cells, then line-of-sight pruning."""
-    if goal in occupied:
-        return []
-    if clear(start, goal, occupied):
-        return [goal]
-    queue = [(0, 0, start)]
-    cost = {start: 0}
-    parent = {}
-    while queue and len(cost) < 24000:
-        _, g, current = heapq.heappop(queue)
-        if g > cost[current]:
-            continue
-        if current == goal:
-            chain = [goal]
-            while chain[-1] != start:
-                chain.append(parent[chain[-1]])
-            route = []
-            i = len(chain) - 1
-            while i:
-                j = i - 1
-                while j > 0 and clear(chain[i], chain[j - 1], occupied):
-                    j -= 1
-                route.append(chain[j])
-                i = j
-            return route
-        x, y = current
-        for dx, dy, d in MOVES:
-            nxt = x + dx, y + dy
-            if nxt in occupied or cost.get(nxt, math.inf) <= g + d:
-                continue
-            if dx and dy and ((x + dx, y) in occupied or (x, y + dy) in occupied):
-                continue
-            parent[nxt] = current
-            cost[nxt] = g + d
-            heapq.heappush(queue, (g + d + 1.08 * math.dist(nxt, goal), g + d, nxt))
-    return []
 
 
 class Navigator:
@@ -89,8 +34,8 @@ class Navigator:
         self.points = {}
         self.pending = []
         self.route = []
-        self.occupied = set()
-        self.band = None
+        self.grid = VoxelMap()
+        self.ground = None
         self.destination = None
         self.last_fix = None
         self.motion = np.zeros(3)
@@ -100,9 +45,12 @@ class Navigator:
         self.goal = self.here + signal.relative
         self.destination = self.goal.copy()
         self.route = []
-        self.band = None
         if signal.kind == "land":
             self.floor = self.goal[2]
+            if self.ground is None or abs(self.floor - self.ground) > 0.002:
+                self.ground = self.floor
+                self.grid = VoxelMap()
+                self.grid.mark(self.points.values(), self.ground)
             self.destination[2] = max(self.here[2], self.floor + 2.5)
         if self.phase == "landed":
             self.phase = "takeoff"
@@ -130,31 +78,74 @@ class Navigator:
                 self.points[k] = p
                 self.pending.append(p)
                 fresh.append(p)
+        # Infer the lower flight limit from repeated, coplanar low returns.
+        # A landing transmitter also gives the exact launch-relative floor.
+        rebuild = False
+        if len(hits) and self.floor is None:
+            low = float(hits[:, 2].min())
+            if (
+                low < self.here[2] - 0.1
+                and (self.ground is None or low < self.ground - 0.002)
+                and np.count_nonzero(hits[:, 2] < low + 0.002) >= 3
+            ):
+                self.ground = low
+                rebuild = True
         if len(self.points) > MAX_POINTS:
             self.points = dict(list(self.points.items())[-35000:])
-            self.band = None
+            rebuild = True
         if len(self.pending) > MAX_POINTS:
             self.pending = self.pending[-MAX_POINTS:]
-        if self.band is not None:
-            self.mark(fresh)
+        if rebuild:
+            self.grid = VoxelMap()
+        self.grid.mark(self.points.values() if rebuild else fresh, self.ground)
 
-    def mark(self, points):
-        bottom, top = self.band
-        for x, y, z in points:
-            if bottom <= z <= top:
-                a, b = cell((x, y))
-                self.occupied.add((a, b))
+    def targets(self, radius):
+        gx, gy, _ = cell(self.goal)
+        n = math.ceil(radius / CELL)
+        for x in range(gx - n, gx + n + 1):
+            for y in range(gy - n, gy + n + 1):
+                if math.dist((x * CELL, y * CELL), self.goal[:2]) <= radius:
+                    yield x, y
 
-    def grid(self, signal):
-        if self.band is None:
-            lo = min(self.here[2], self.destination[2]) - 0.32
-            if signal.kind == "land":
-                # Include short obstacles beneath the descent corridor.
-                lo = self.floor + 0.04
-            self.band = lo, max(self.here[2], self.destination[2]) + 0.32
-            self.occupied.clear()
-            self.mark(self.points.values())
-        return {(a + i, b + j) for a, b in self.occupied for i, j in CLEARANCE}
+    def transit_target(self, radius, bottom, top):
+        # A surface can enter the tracking margin around a beacon. Keep the
+        # fix intact and aim at a free voxel inside the acceptance sphere.
+        gz = cell(self.goal)[2]
+        best = None
+        for x, y in self.targets(radius):
+            for z in self.grid.nearest_heights(x, y, gz, bottom, top):
+                p = (x * CELL, y * CELL, z * CELL)
+                d = math.dist(p, self.goal)
+                if d < radius - 0.01:
+                    candidate = (d, math.dist(p, self.here), p)
+                    if best is None or candidate < best:
+                        best = candidate
+        if best is None:
+            return False
+        self.destination = np.array(best[2])
+        self.route = []
+        return True
+
+    def landing_target(self, signal):
+        # At flight time only, keep the final vertical descent free of returns.
+        # If a roof covers the pad, approach underneath it when possible.
+        gx, gy, base = cell(self.goal)
+        x, y, z = cell(self.destination)
+        if self.grid.approach(x, y, base, z) == z:
+            return True
+        options = [(gx, gy), *self.targets(signal.radius - 0.08)]
+        c, _, a, b = max(
+            (self.grid.approach(a, b, base, z), -math.dist((a, b), (gx, gy)), a, b)
+            for a, b in options
+        )
+        if c < base + 3:
+            return False
+        self.destination[:2] = (
+            self.goal[:2] if (a, b) == (gx, gy) else (a * CELL, b * CELL)
+        )
+        self.destination[2] = c * CELL
+        self.route = []
+        return True
 
     def vertical_hazard(self, low, high):
         x, y = self.here[:2]
@@ -190,38 +181,28 @@ class Navigator:
             self.velocity[:2] = 1.25 * (self.destination - self.here)[:2]
             return False
 
-        occupied = self.grid(signal)
         start = cell(self.here)
         goal = cell(self.destination)
-        if goal in occupied:
-            # A pad may have a covered centre. Aim inside its usable disk.
-            if signal.kind == "land":
-                n = math.ceil(signal.radius / CELL)
-                gx, gy = cell(self.goal)
-                options = (
-                    (a, b)
-                    for a in range(gx - n, gx + n + 1)
-                    for b in range(gy - n, gy + n + 1)
-                    if (a, b) not in occupied
-                    and math.dist((a * CELL, b * CELL), self.goal[:2])
-                    <= signal.radius - 0.08
-                )
-                choice = min(
-                    options, key=lambda p: math.dist(p, (gx, gy)), default=None
-                )
-                if choice is not None:
-                    self.destination[:2] = np.multiply(choice, CELL)
-                    self.route = []
-                    goal = choice
-            if goal in occupied:
+        bottom, top = -Z_LIMIT, Z_LIMIT
+        if self.ground is not None:
+            bottom = min(start[2], goal[2], math.ceil((self.ground + 0.55) / CELL))
+            top = max(start[2], goal[2], math.floor((self.ground + 60.0001) / CELL))
+        if signal.kind == "land":
+            if not self.landing_target(signal):
                 self.phase = "blocked"
                 return False
-        while len(self.route) > 1 and math.dist(self.route[0], start) <= 1:
+        elif self.grid.occupied(*goal) and not self.transit_target(
+            signal.radius, bottom, top
+        ):
+            self.phase = "blocked"
+            return False
+        goal = cell(self.destination)
+        while len(self.route) > 1 and math.dist(self.route[0], start) <= 0.7:
             self.route.pop(0)
         if not self.route or any(
-            not clear(a, b, occupied) for a, b in zip([start] + self.route, self.route)
+            not self.grid.clear(a, b) for a, b in zip([start] + self.route, self.route)
         ):
-            self.route = path(start, goal, occupied)
+            self.route = self.grid.path(start, goal, bottom, top)
         if not self.route:
             self.phase = "blocked"
             return False
@@ -235,7 +216,7 @@ class Navigator:
             self.route = []
             return False
         if len(self.route) > 1:
-            error[:2] = np.multiply(self.route[0], CELL) - self.here[:2]
+            error = np.multiply(self.route[0], CELL) - self.here
         self.velocity = error * min(1.55, self.speed / max(1e-6, np.linalg.norm(error)))
         return False
 

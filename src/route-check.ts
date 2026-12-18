@@ -9,7 +9,6 @@ export type Clearance = {
   centers: V[];
   radius: number;
   halfHeight: number;
-  approach: number | null;
 };
 type CheckJob = {
   scene: Scene;
@@ -65,7 +64,7 @@ export function useRouteChecks(
     } catch {
       if (!controller.signal.aborted) {
         job.failed?.();
-        message("航线检查未完成，本次更改未保存");
+        message("航点净空检查未完成，本次更改未保存");
       }
     } finally {
       if (active.current === controller) {
@@ -145,6 +144,12 @@ export function useRouteChecks(
   }
   function save(s: Scene, selected: number, label: string) {
     const i = s.waypoints[selected] ? selected : -1;
+    // Deleting a point must not depend on clearance of the next selection.
+    if (scene && s.waypoints.length < scene.waypoints.length) {
+      cancel();
+      commit(s, i, label);
+      return;
+    }
     void check({
       scene: s,
       index: i,

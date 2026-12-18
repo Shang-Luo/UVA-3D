@@ -2,7 +2,8 @@ import math
 
 import numpy as np
 
-from .beacon import CELL, Navigator, Signal
+from .beacon import Navigator, Signal
+from .voxel_planner import CELL
 from .geometry import REST_HEIGHT, World, rotation
 from .model import AIRFRAME, HZ, Field, Identity, Model, Scene, Waypoint
 from .planner import plan_leg
@@ -89,9 +90,10 @@ class Engine:
         self.plan = (
             [self.pos[0].tolist()]
             + [
-                (self.starts[0] + (a * CELL, b * CELL, nav.destination[2])).tolist()
-                for a, b in nav.route
+                (self.starts[0] + np.multiply(node, CELL)).tolist()
+                for node in nav.route[:-1]
             ]
+            + [(self.starts[0] + nav.destination).tolist()]
             if nav.route
             else []
         )
