@@ -5,10 +5,20 @@ import {
   type PointerEvent,
   type CSSProperties,
 } from "react";
-import { Grid3X3, LockKeyhole, Move3D, Rotate3D, Magnet } from "lucide-react";
+import {
+  Grid3X3,
+  LockKeyhole,
+  Move3D,
+  Rotate3D,
+  Magnet,
+  RotateCw,
+  Scaling,
+  Ruler,
+} from "lucide-react";
 import {
   AXES,
   dragPosition,
+  axisDistance,
   projectAxes,
   slots,
   type Handle,
@@ -23,10 +33,16 @@ import {
   wrap,
   type RingPoint,
 } from "./container";
-import { waypoint, type Scene, type V } from "./types";
+import {
+  cornerAxes,
+  dimensions,
+  modelAnchors,
+  resizeCorner,
+} from "./placement";
+import { waypoint, kinds, type Scene, type V } from "./types";
 import type { World } from "./world";
 
-export type ToolMode = "translate" | "rotate";
+export type ToolMode = "translate" | "rotate" | "resize";
 type Mode = ToolMode | "waypoint";
 type Drag = {
   pointer: number;
@@ -52,6 +68,7 @@ export function TransformTools({
   mode,
   snap,
   preview,
+  movePoint,
   save,
 }: {
   world: World;
@@ -60,6 +77,13 @@ export function TransformTools({
   mode: Mode;
   snap: boolean;
   preview: (s: Scene) => void;
+  movePoint: (
+    initial: Scene,
+    candidate: Scene,
+    axis: number,
+    snap: boolean,
+    finish: boolean,
+  ) => void;
   save: (s: Scene) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -70,6 +94,8 @@ export function TransformTools({
   const handles = useRef<Handle[]>([]);
   const rings = useRef<RingPoint[][]>([]);
   const rotating = mode === "rotate";
+  const resizing = mode === "resize";
+  const [corner, setCorner] = useState(5);
   const object = scene.obstacles[index];
   useLayoutEffect(() => {
     if (!rotating) return;
@@ -85,14 +111,29 @@ export function TransformTools({
 
   useLayoutEffect(() => {
     const el = root.current!;
-    const origin = waypointPosition ?? containerPose(object).center;
+    const vertices = resizing ? modelAnchors(object) : undefined;
+    const directions = resizing ? cornerAxes(object, corner) : undefined;
+    const origin =
+      vertices?.[corner] ?? waypointPosition ?? containerPose(object).center;
     const project = () => {
       const { clientWidth: w, clientHeight: h } = world.host;
-      const projected = projectAxes(world.camera, origin, w, h);
+      const projected = projectAxes(world.camera, origin, w, h, directions);
       el.hidden = !projected;
       if (!projected) return;
       el.style.transform =
         "translate(" + projected.x + "px," + projected.y + "px)";
+      if (vertices) {
+        el.querySelectorAll<HTMLButtonElement>(".cornerHandle").forEach(
+          (button, i) => {
+            const location = projectAxes(world.camera, vertices[i], w, h);
+            button.hidden = !location;
+            if (location) {
+              button.style.left = location.x - projected.x + "px";
+              button.style.top = location.y - projected.y + "px";
+            }
+          },
+        );
+      }
       if (rotating) {
         rings.current = projectRings(world.camera, object, w, h);
         rings.current.forEach((ring, i) => {
@@ -125,7 +166,7 @@ export function TransformTools({
     return () => {
       world.projectSelection = undefined;
     };
-  }, [world, object, waypointPosition, rotating]);
+  }, [world, object, waypointPosition, rotating, resizing, corner]);
 
   function release() {
     drag.current = null;
@@ -212,6 +253,20 @@ export function TransformTools({
         obstacles[index] = { ...old, rotation };
         next = { ...initial, obstacles };
       }
+    } else if (resizing) {
+      const old = initial.obstacles[index];
+      const value = resizeCorner(
+        old,
+        corner,
+        axis,
+        axisDistance(input.handle, e.clientX - d.x, e.clientY - d.y),
+        d.snap,
+      );
+      if (value !== old) {
+        const obstacles = initial.obstacles.slice();
+        obstacles[index] = value;
+        next = { ...initial, obstacles };
+      }
     } else {
       const orig = target(initial, mode, index);
       const position = dragPosition(
@@ -238,6 +293,11 @@ export function TransformTools({
         }
       }
     }
+    if (mode === "waypoint") {
+      if (finish) release();
+      movePoint(initial, next, axis, d.snap, finish);
+      return;
+    }
     preview(next);
     if (finish) {
       release();
@@ -254,9 +314,14 @@ export function TransformTools({
     },
   });
   return (
-    <div ref={root} className="axisOrigin" data-active={active}>
+    <div
+      ref={root}
+      className="axisOrigin"
+      data-active={active}
+      data-resize={resizing}
+    >
       {rotating ? (
-        <svg className="turnRings" aria-label="集装箱旋转环">
+        <svg className="turnRings" aria-label={kinds[object.kind] + "旋转环"}>
           {planes.map((plane, i) => (
             <g
               key={plane}
@@ -291,10 +356,12 @@ export function TransformTools({
               aria-label={
                 locked
                   ? "降落点 Z 轴已锁定"
-                  : "沿 " +
-                    name +
-                    " 轴移动" +
-                    (mode === "waypoint" ? "航点" : "集装箱")
+                  : resizing
+                    ? "沿局部 " + name + " 轴调整尺寸"
+                    : "沿 " +
+                      name +
+                      " 轴移动" +
+                      (mode === "waypoint" ? "航点" : kinds[object.kind])
               }
               {...events(i)}
             >
@@ -313,6 +380,33 @@ export function TransformTools({
           );
         })
       )}
+      {resizing &&
+        Array.from({ length: 8 }, (_, i) => (
+          <button
+            key={"corner" + i}
+            className="cornerHandle"
+            aria-pressed={corner === i}
+            data-fixed={i === (corner ^ 7)}
+            data-corner={i}
+            title={
+              i === (corner ^ 7)
+                ? "固定对角点 · 点击切换"
+                : "选择顶点 " + (i + 1)
+            }
+            aria-label={"选择顶点 " + (i + 1)}
+            onPointerDown={(e) => {
+              if (e.button === 0 && !drag.current) {
+                e.preventDefault();
+                setCorner(i);
+              }
+            }}
+            onClick={() => {
+              if (!drag.current) setCorner(i);
+            }}
+          >
+            {i === (corner ^ 7) && <LockKeyhole />}
+          </button>
+        ))}
       {active !== -1 && (
         <output>
           {rotating
@@ -320,7 +414,12 @@ export function TransformTools({
               " " +
               (object.rotation?.[active] ?? 0).toFixed(1) +
               "°"
-            : AXES[active] + " " + point.position[active].toFixed(2) + " m"}
+            : resizing
+              ? ["宽", "深", "高"][active] +
+                " " +
+                object[dimensions[active]].toFixed(2) +
+                " m"
+              : AXES[active] + " " + point.position[active].toFixed(2) + " m"}
         </output>
       )}
     </div>
@@ -377,6 +476,7 @@ function WheelButton({
         onClick={click}
       >
         <Icon />
+        {Icon === RotateCw && <small className="degreeMark">10°</small>}
         <span role="tooltip" hidden={!visible}>
           {hint}
         </span>
@@ -392,8 +492,18 @@ export function ToolWheel({
   angleSnap,
   toggle,
   toggleAngle,
+  objectSnap,
+  toggleObject,
+  canResize,
+  sizeSnap,
+  toggleSize,
 }: {
-  mode: Mode | "place";
+  mode: Mode | "place" | "object";
+  canResize: boolean;
+  sizeSnap: boolean;
+  toggleSize: () => void;
+  objectSnap: boolean;
+  toggleObject: () => void;
   choose: (mode: ToolMode) => void;
   snap: boolean;
   angleSnap: boolean;
@@ -425,9 +535,39 @@ export function ToolWheel({
     <div
       className="waypointWheel"
       role="group"
-      aria-label={mode === "waypoint" ? "航点工具" : "集装箱工具"}
+      aria-label={mode === "waypoint" ? "航点工具" : "障碍物工具"}
     >
       {mode !== "waypoint" && (
+        <WheelButton
+          degrees={slots[2]}
+          label="模型吸附"
+          pressed={objectSnap}
+          click={toggleObject}
+          Icon={Magnet}
+          hint={(objectSnap ? "关闭" : "开启") + "模型吸附"}
+        />
+      )}
+      {canResize && (
+        <>
+          <WheelButton
+            degrees={slots[6]}
+            label="改变大小"
+            pressed={mode === "resize"}
+            click={() => choose("resize")}
+            Icon={Scaling}
+            hint="改变大小"
+          />
+          <WheelButton
+            degrees={slots[7]}
+            label="尺寸吸附（2 米）"
+            pressed={sizeSnap}
+            click={toggleSize}
+            Icon={Ruler}
+            hint={(sizeSnap ? "关闭" : "开启") + "尺寸吸附（2 米）"}
+          />
+        </>
+      )}
+      {(mode === "translate" || mode === "rotate" || mode === "resize") && (
         <>
           <WheelButton
             degrees={slots[4]}
@@ -450,8 +590,8 @@ export function ToolWheel({
             label="旋转吸附（10°）"
             pressed={angleSnap}
             click={toggleAngle}
-            Icon={Magnet}
-            hint={(angleSnap ? "关闭" : "开启") + "旋转吸附"}
+            Icon={RotateCw}
+            hint={(angleSnap ? "关闭" : "开启") + "旋转吸附（10°）"}
           />
         </>
       )}

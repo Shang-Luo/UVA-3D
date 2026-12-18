@@ -19,6 +19,7 @@ import {
   MousePointer2,
   Save,
   Undo2,
+  ListChecks,
 } from "lucide-react";
 import { Modal, Num, Position, Switch } from "./ui";
 import {
@@ -32,6 +33,7 @@ import {
   type Obstacle,
   type V,
 } from "./types";
+import type { Clearance } from "./route-check";
 import type { Simulation } from "./client";
 const icons = {
   box: Box,
@@ -44,13 +46,21 @@ export function MapList({
   choose,
   tool,
   pick,
-  index,
+  selection,
+  multi,
+  toggleMulti,
+  all,
+  clear,
 }: {
   cfg: Scene;
-  choose: (i: number) => void;
+  choose: (i: number, additive?: boolean) => void;
   tool: Kind | null;
   pick: (k: Kind | null) => void;
-  index: number;
+  selection: number[];
+  multi: boolean;
+  toggleMulti: () => void;
+  all: () => void;
+  clear: () => void;
 }) {
   return (
     <>
@@ -77,20 +87,38 @@ export function MapList({
         <p>
           {tool
             ? "点击空地放置" + kinds[tool]
-            : "选择一种障碍物后，点击地面放置。"}
+            : "按住 Ctrl / Shift 点击可多选。拖动选中项移动，蓝点标出可对齐的位置。"}
         </p>
       </section>
       <section className="pad scroll">
         <h2>
           障碍物列表 <b>{cfg.obstacles.length}</b>
         </h2>
+        <div className="mapActions">
+          <button aria-pressed={multi} onClick={toggleMulti}>
+            <ListChecks />
+            多选
+          </button>
+          <button disabled={!cfg.obstacles.length} onClick={all}>
+            全选
+          </button>
+          <button
+            disabled={!cfg.obstacles.length}
+            onClick={clear}
+            title="清空障碍物"
+          >
+            <Trash2 />
+            清空
+          </button>
+        </div>
         {cfg.obstacles.map((o, i) => {
           const Icon = icons[o.kind];
           return (
             <button
-              className={"listitem " + (index === i ? "picked" : "")}
+              className={"listitem " + (selection.includes(i) ? "picked" : "")}
+              aria-pressed={selection.includes(i)}
               key={o.id}
-              onClick={() => choose(i)}
+              onClick={(e) => choose(i, e.ctrlKey || e.shiftKey || e.metaKey)}
             >
               <Icon />
               {kinds[o.kind]}
@@ -104,12 +132,16 @@ export function MapList({
 }
 export function MapDetails({
   item: o,
+  resizing,
+  count,
   placing,
   set,
   save,
   remove,
 }: {
   item?: Obstacle;
+  resizing: boolean;
+  count: number;
   placing: Kind | null;
   set: (o: Obstacle) => void;
   save: (o: Obstacle) => void;
@@ -121,10 +153,7 @@ export function MapDetails({
         <h2>放置{kinds[placing]}</h2>
         <p>移动鼠标预览，单击确认，按 Esc 取消。</p>
         <h4>翻转预览</h4>
-        <p>
-          按住 Ctrl 或 Shift，按 W、A、S、D 向前、左、后、右翻转 90°。浏览器占用
-          Ctrl + W 时请用 Shift + W。
-        </p>
+        <p>W、A、S、D 分别向前、左、后、右翻转 90°。</p>
         <h4>地面吸附</h4>
         <p>蓝点标出附近的 2 米网格交点。</p>
         <h4>模型吸附</h4>
@@ -133,6 +162,21 @@ export function MapDetails({
           50 像素内可吸附到浅蓝点。
         </p>
         <p>吸附范围为鼠标指向位置周围 10 米。模型底部中心会对齐到吸附点。</p>
+      </section>
+    );
+  if (count > 1)
+    return (
+      <section className="pad">
+        <h2>已选 {count} 个障碍物</h2>
+        <p>
+          拖动任一选中模型可整体移动。按住 Alt 暂停吸附。WASD 让每个模型各自翻转
+          90°。
+        </p>
+        <p>Delete 或 Backspace 删除，Ctrl + Z 撤销。点击空地取消选择。</p>
+        <button className="danger block" onClick={remove}>
+          <Trash2 />
+          删除选中项
+        </button>
       </section>
     );
   if (!o)
@@ -151,13 +195,18 @@ export function MapDetails({
       <h2>
         {kinds[o.kind]} · {o.id}
       </h2>
-      <h4>{o.kind === "container" ? "水平中心与底部高度" : "底面中心"}</h4>
+      <p>
+        {resizing
+          ? "点选顶点，沿红、绿、蓝箭头调整宽、深、高。橙色锁标出固定的对角点。左下角的尺子可开启 2 米尺寸吸附。"
+          : "拖动模型移动，按住 Alt 暂停吸附。WASD 翻转，Delete 删除。"}
+      </p>
+      <h4>水平中心与底部高度</h4>
       <Position
         min={0}
         v={[o.x, o.y, o.z]}
         set={([x, y, z]) => set({ ...o, x, y, z })}
       />
-      {o.kind === "container" && (
+      {!round && (
         <>
           <h4>旋转角度</h4>
           <div className="fields">
@@ -278,8 +327,10 @@ export function RouteDetails({
   cfg: s,
   set,
   i,
+  clearance,
   save,
 }: {
+  clearance?: Clearance;
   cfg: Scene;
   set: (s: Scene) => void;
   i: number;
@@ -313,6 +364,46 @@ export function RouteDetails({
       {!w && <p>点击场景中的航点编号或左侧列表，选择要编辑的航点。</p>}
       {w && (
         <>
+          <div
+            className="clearance"
+            role="status"
+            data-state={
+              !clearance
+                ? "pending"
+                : !clearance.valid
+                  ? "invalid"
+                  : clearance.limited
+                    ? "limited"
+                    : "valid"
+            }
+          >
+            <div className="row">
+              <Plane />
+              <strong>
+                {!clearance
+                  ? "检查航线中…"
+                  : !clearance.valid
+                    ? "航线受阻"
+                    : clearance.limited
+                      ? "移动受限"
+                      : "航线净空检查通过"}
+              </strong>
+            </div>
+            {clearance && (
+              <small>
+                {clearance.reason ||
+                  clearance.centers.length +
+                    " 架 · 单机净空半径 " +
+                    clearance.radius.toFixed(2) +
+                    " m"}
+              </small>
+            )}
+            {clearance?.approach != null && (
+              <small>
+                着陆通道 · 进场高度 {clearance.approach.toFixed(2)} m
+              </small>
+            )}
+          </div>
           <h4>航点 {i + 1} · 位置</h4>
           {solo && (
             <div className="pointKinds" role="group" aria-label="航点类型">

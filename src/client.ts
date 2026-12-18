@@ -244,6 +244,10 @@ export class Simulation {
     };
     py.postMessage({ code: this.file.code });
   }
+  // A second keypress can arrive before the previous configuration is echoed.
+  get latestScene() {
+    return this.pending ?? this.loading ?? this.cfg;
+  }
   configure(cfg: Scene) {
     this.pause();
     this.pending = cfg;

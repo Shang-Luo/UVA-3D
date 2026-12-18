@@ -1,5 +1,5 @@
 import * as T from "three";
-import { placeObstacle } from "./container.ts";
+import { cuboid, placeObstacle } from "./container.ts";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {
@@ -506,7 +506,7 @@ export function obstacle(o: Obstacle) {
     const bounds = new T.Box3().setFromObject(m);
     const size = bounds.getSize(new T.Vector3());
     const center = bounds.getCenter(new T.Vector3());
-    if (o.kind === "container") {
+    if (cuboid(o)) {
       m.position.copy(center).negate();
       base.add(m);
       base.scale.set(1 / size.x, 1 / size.y, 1 / size.z);

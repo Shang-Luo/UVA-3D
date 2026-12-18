@@ -12,6 +12,7 @@ from pydantic import Field, ValidationError
 from .engine import Command, Engine
 from .model import Identity, Model, Scene, Terrain, demo
 from .package import bundle
+from .route_check import RouteRequest, check_route
 
 ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(title="AeroSwarm")
@@ -20,6 +21,11 @@ app = FastAPI(title="AeroSwarm")
 @app.get("/api/demo/{name}")
 def get_demo(name: Terrain, original: bool = False, layout: Literal["2", "3"] = "3"):
     return demo(name, original=original, previous=layout == "2")
+
+
+@app.post("/api/route/check")
+def validate_route(request: RouteRequest):
+    return check_route(request)
 
 
 @app.get("/api/example")

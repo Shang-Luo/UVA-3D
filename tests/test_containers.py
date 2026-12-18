@@ -130,5 +130,14 @@ class ContainerTests(unittest.TestCase):
         self.assertIsNotNone(contact(w, (0, 0, 7.9)))
         self.assertIsNone(contact(w, (2, 0, 4)))
         scene.obstacles[0].rotation = (0, 15, 0)
+        tilted = World(Scene.model_validate_json(scene.model_dump_json()))
+        cargo = World(fixture((0, 15, 0)))
+        np.testing.assert_allclose(tilted.half, cargo.half)
+        np.testing.assert_allclose(tilted.centers, cargo.centers)
+        self.assertEqual(
+            cast(tilted, (2, 0, 10), (0, 0, -1)), cast(cargo, (2, 0, 10), (0, 0, -1))
+        )
+        self.assertIsNotNone(contact(tilted, (0, -5, 3), (0, 5, 3)))
+        scene.obstacles[0].kind = "column"
         with self.assertRaises(ValidationError):
             Scene.model_validate_json(scene.model_dump_json())

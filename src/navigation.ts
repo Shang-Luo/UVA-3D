@@ -52,6 +52,11 @@ export class CameraKeys {
       this.changed();
   }
 
+  stopPanning() {
+    for (const code of ["KeyW", "KeyA", "KeyS", "KeyD"])
+      this.pressed.delete(code);
+  }
+
   bind() {
     const listeners = new AbortController();
     const options = { signal: listeners.signal };

@@ -69,12 +69,21 @@ test("snap rounds the dragged axis including altitude to a multiple of two", () 
 test("dragging respects both map boundaries, legal flight heights and ground locking", () => {
   for (const axis of [0, 1, 2])
     for (const sign of [-1, 1]) {
-      for (const snap of [true, false])
-        assert.deepEqual(
-          dragPosition(point, axis, handle, 1e5 * sign, 0, snap),
-          point.position,
-        );
+      const expected = point.position.slice();
+      expected[axis] = axis === 2 ? (sign < 0 ? 0.4 : 60) : sign * 200;
+      assert.deepEqual(
+        dragPosition(point, axis, handle, 1e5 * sign, 0, false),
+        expected,
+      );
+      assert.deepEqual(
+        dragPosition(point, axis, handle, 1e5 * sign, 0, true),
+        point.position,
+      );
     }
+  assert.deepEqual(
+    dragPosition(point, 0, handle, -22, 0, false),
+    [-1, -2.5, 3.25],
+  );
   const box = { kind: "container", position: [-3, 2, 3] };
   for (const snap of [false, true]) {
     assert.deepEqual(dragPosition(box, 2, handle, -40, 0, snap), box.position);

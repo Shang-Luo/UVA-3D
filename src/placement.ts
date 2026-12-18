@@ -116,6 +116,7 @@ export function visiblePlacement(
   solids: Object3D[],
   width: number,
   height: number,
+  drag?: { grid: boolean; free: boolean },
 ) {
   const ray = new Raycaster();
   const pointer = new Vector3(cursor[0], cursor[2], -cursor[1]).project(camera);
@@ -151,6 +152,19 @@ export function visiblePlacement(
   );
   const faces: Face[] = [];
   let selected = nearest;
+  if (drag) {
+    let best = Infinity;
+    selected = undefined;
+    for (const p of nearby) {
+      const model = targets.anchors.includes(p);
+      if (model || !drag.grid) continue;
+      const distance = distances.get(p)!;
+      if (distance < best) {
+        best = distance;
+        selected = p;
+      }
+    }
+  }
   let closest = 50;
   for (const face of targets.faces) {
     if (!face.corners.every((c) => distances.has(c)) || !visible(face.center))
@@ -164,15 +178,16 @@ export function visiblePlacement(
     }
   }
   // An explicitly pointed-at corner or grid intersection takes precedence.
-  closest = Math.min(6, closest);
+  closest = Math.min(drag ? 14 : 6, closest);
   for (const point of nearby) {
+    if (drag && !targets.anchors.includes(point)) continue;
     const distance = distances.get(point)!;
     if (distance < closest) {
       closest = distance;
       selected = point;
     }
   }
-  return { nearby, selected, faces };
+  return { nearby, selected: drag?.free ? undefined : selected, faces };
 }
 
 // Apply a world-space quarter turn towards the nearest camera-relative
@@ -193,6 +208,69 @@ export function flipRotation(o: Obstacle, code: string, azimuth: number): V {
     .multiply(new Quaternion().setFromEuler(containerPose(o).rotation));
   const result = new Euler().setFromQuaternion(q, "YZX");
   return [result.x, -result.z, result.y].map(
-    (n) => Math.round(n / quarter) * 90 || 0,
+    (n) => +((n / quarter) * 90).toFixed(8) || 0,
   ) as V;
+}
+
+export function translateGroup(
+  objects: Obstacle[],
+  indices: number[],
+  lead: number,
+  dest: V,
+) {
+  const origin = objects[lead];
+  const delta = [dest[0] - origin.x, dest[1] - origin.y, dest[2] - origin.z];
+  const next = objects.slice();
+  for (const i of indices) {
+    const o = objects[i];
+    const [x, y, z] = [o.x, o.y, o.z].map((a, k) => +(a + delta[k]).toFixed(8));
+    if (
+      !Number.isFinite(x + y + z) ||
+      Math.abs(x) > MAP_HALF ||
+      Math.abs(y) > MAP_HALF ||
+      z < 0 ||
+      z > 60
+    )
+      return;
+    next[i] = { ...o, x, y, z };
+  }
+  return next;
+}
+
+export const dimensions = ["w", "d", "h"] as const;
+export function cornerAxes(o: Obstacle, corner: number) {
+  const { rotation } = containerPose(o);
+  return [
+    new Vector3(1, 0, 0),
+    new Vector3(0, 0, -1),
+    new Vector3(0, 1, 0),
+  ].map((v, i) =>
+    v.multiplyScalar(corner & (4 >> i) ? 1 : -1).applyEuler(rotation),
+  );
+}
+
+// Keep the opposite vertex fixed in world space. z stores the lowest
+// elevation, not the geometric centre, so re-evaluate it after resizing.
+export function resizeCorner(
+  o: Obstacle,
+  corner: number,
+  axis: number,
+  metres: number,
+  snap: boolean,
+) {
+  const key = dimensions[axis];
+  if (!metres || !Number.isFinite(metres)) return o;
+  const size = o[key] + metres;
+  const value = snap ? 2 * Math.round(size / 2) : +size.toFixed(2);
+  if (size <= 0 || value < 0.1 || value > 80 || value === o[key]) return o;
+  const resized = { ...o, [key]: value };
+  const opposite = corner ^ 7;
+  const fixed = modelAnchors(o)[opposite];
+  const after = modelAnchors(resized)[opposite];
+  const [x, y, z] = [o.x, o.y, o.z].map(
+    (v, k) => +(v + fixed[k] - after[k]).toFixed(8),
+  );
+  if (Math.abs(x) > MAP_HALF || Math.abs(y) > MAP_HALF || z < 0 || z > 60)
+    return o;
+  return { ...resized, x, y, z };
 }

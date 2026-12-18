@@ -21,11 +21,14 @@ export function containerPose(o: Obstacle) {
   return { rotation, center };
 }
 
+export function cuboid(o?: Obstacle) {
+  return o?.kind === "container" || o?.kind === "box";
+}
 export function placeObstacle(g: Object3D, o: Obstacle) {
   const { rotation, center } = containerPose(o);
   g.rotation.copy(rotation);
   g.position.set(center[0], center[2], -center[1]);
-  if (o.kind === "container") g.scale.set(o.w, o.h, o.d);
+  if (cuboid(o)) g.scale.set(o.w, o.h, o.d);
 }
 
 export const planes = ["YOZ", "ZOX", "XOY"];

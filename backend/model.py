@@ -106,8 +106,8 @@ class Obstacle(Model):
 
     @model_validator(mode="after")
     def check_rotation(self):
-        if self.kind != "container" and any(a % 90 for a in self.rotation):
-            raise ValueError("非集装箱模型只支持 90° 整数倍的翻转")
+        if self.round and any(a % 90 for a in self.rotation):
+            raise ValueError("圆柱体与岩柱只支持 90° 整数倍的翻转")
         return self
 
     @property

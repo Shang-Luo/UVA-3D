@@ -21,6 +21,7 @@ export function projectAxes(
   [x, y, z]: V,
   width: number,
   height: number,
+  directions = basis,
 ) {
   const origin = new Vector3(x, z, -y);
   const ndc = origin.clone().project(camera);
@@ -28,7 +29,7 @@ export function projectAxes(
   const depth = -view.z;
   if (depth <= camera.near || depth > camera.far) return null;
   const px = (height * camera.projectionMatrix.elements[5]) / (2 * depth);
-  const handles: Handle[] = basis.map((b, i) => {
+  const handles: Handle[] = directions.map((b, i) => {
     const d = b.clone().transformDirection(camera.matrixWorldInverse);
     const dx = d.x + (view.x * d.z) / depth;
     const dy = -(d.y + (view.y * d.z) / depth);
@@ -60,6 +61,13 @@ export function projectAxes(
   };
 }
 
+export function axisDistance(h: Handle, dx: number, dy: number) {
+  const along = dx * Math.cos(h.angle) + dy * Math.sin(h.angle);
+  if (Math.abs(along) < 1) return 0;
+  // Invert the perspective change in pixels per metre as depth varies.
+  return along / Math.max(h.scale * 0.05, h.scale + along * h.depthRate);
+}
+
 export function dragPosition(
   point: Waypoint | { kind: "container"; position: V },
   axis: number,
@@ -70,17 +78,19 @@ export function dragPosition(
 ): V {
   const position = [...point.position] as V;
   if (axis === 2 && point.kind === "land") return position;
-  const along = dx * Math.cos(h.angle) + dy * Math.sin(h.angle);
-  if (Math.abs(along) < 1) return position;
-  // Invert the perspective change in pixels per metre as depth varies.
-  const metres =
-    along / Math.max(h.scale * 0.05, h.scale + along * h.depthRate);
+  const metres = axisDistance(h, dx, dy);
+  if (!metres) return position;
   let value = position[axis] + metres;
 
   const low = axis === 2 ? (point.kind === "container" ? 0 : 0.4) : -MAP_HALF,
     high = axis === 2 ? 60 : MAP_HALF;
-  // Reject the raw candidate first: a negative height must not snap to zero.
-  if (!Number.isFinite(value) || value < low || value > high) return position;
+  if (!Number.isFinite(value)) return position;
+  // Free waypoint motion stops on the boundary. Grid moves and the
+  // container gizmo reject an out-of-range displacement atomically.
+  if (value < low || value > high) {
+    if (snap || point.kind === "container") return position;
+    value = Math.max(low, Math.min(high, value));
+  }
   if (snap) value = Math.sign(value) * 2 * Math.round(Math.abs(value) / 2);
   if (value >= low && value <= high) position[axis] = +value.toFixed(2);
   return position;

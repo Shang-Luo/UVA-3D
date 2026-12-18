@@ -2153,3 +2153,140 @@ button.hud.wheelToggle:hover {
     padding: 5px;
   }
 }
+
+.mapActions {
+  display: flex;
+  gap: 6px;
+  margin: 14px 0 0;
+}
+.mapActions button {
+  background: var(--lt);
+  border: 1px solid #36414d;
+  font-size: 12px;
+  flex: 1;
+  height: 31px;
+  border-radius: 6px;
+  gap: 4px;
+}
+.mapActions svg {
+  width: 14px;
+}
+.mapActions button:last-child {
+  color: #ffa39c;
+}
+.mapActions button:hover {
+  background: #304052;
+}
+.mapActions button[aria-pressed="true"] {
+  color: var(--mint);
+  border-color: #2e896f;
+  background: #163e38;
+}
+.viewport3d.draggingObject canvas {
+  cursor: grabbing;
+}
+.axisOrigin:not([data-active="-1"]) ~ .toast,
+.viewport3d:has(.placementNote:not([hidden])) ~ .toast,
+.viewport3d.draggingObject ~ .axisOrigin {
+  visibility: hidden;
+}
+.gridSnap .degreeMark {
+  position: absolute;
+  font-size: 10px;
+  font-weight: 700;
+  color: inherit;
+  bottom: 4px;
+  line-height: 1;
+}
+.gridSnap:has(.degreeMark) svg {
+  transform: translateY(-4px);
+  width: 17px;
+  height: 17px;
+}
+.clearance {
+  --tone: var(--mint);
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin-top: 15px;
+  background: color-mix(in srgb, var(--tone) 7%, var(--dark));
+  border: 1px solid color-mix(in srgb, var(--tone) 27%, var(--stroke));
+  font-size: 13px;
+  color: var(--tone);
+}
+.clearance[data-state="invalid"] {
+  --tone: #ff8279;
+}
+.clearance[data-state="limited"] {
+  --tone: #ffbd64;
+}
+.clearance[data-state="pending"] {
+  --tone: var(--mute);
+}
+.clearance small {
+  display: block;
+  color: #c2cdd5;
+  margin-top: 5px;
+}
+.tags .routeTag.selectedPoint {
+  transform: translate(-155%, -175%);
+}
+.viewport:has(.draggingObject) ~ .waypointWheel {
+  visibility: hidden;
+}
+.cornerHandle {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #e1faff;
+  border: 2px solid #1c5264;
+  box-shadow: 0 1px 6px #121727a8;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  touch-action: none;
+}
+.cornerHandle::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.cornerHandle[data-fixed="true"] {
+  color: #ffd398;
+  background: #402a19;
+  border-color: #ffba66;
+  width: 21px;
+  height: 21px;
+}
+.cornerHandle svg {
+  width: 12px;
+  height: 12px;
+}
+.cornerHandle[aria-pressed="true"],
+.cornerHandle:hover {
+  width: 17px;
+  height: 17px;
+  background: var(--mint);
+  border: 2px solid white;
+  box-shadow: 0 0 0 3px #107b6ba6;
+}
+.axisOrigin[data-resize="true"] .axisHandle {
+  --start: 12px;
+  width: 64px;
+  height: 22px;
+  top: -11px;
+}
+.axisOrigin[data-resize="true"] .axisHandle svg {
+  width: calc(100% - 19px);
+  height: 18px;
+}
+.axisOrigin[data-resize="true"] .axisHandle span {
+  width: 17px;
+  height: 17px;
+  font-size: 10px;
+}
+.axisOrigin[data-resize="true"] .axisHandle[data-segment="outer"] {
+  --start: 61px;
+}
+.axisOrigin[data-resize="true"] .axisHandle[data-segment="inner"] {
+  width: 44px;
+}

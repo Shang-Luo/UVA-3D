@@ -234,6 +234,19 @@ class World:
         }
         self.pairs = np.triu_indices(len(self.ids), 1)
 
+    def sweep_part(self, j, p, v, r, h):
+        """Sweep a vertical part from a world position against obstacle j."""
+        o = self.objects[j]
+        p = p - self.centers[j]
+        if o.round and self.cylinder_axis[j] != 2:
+            return sweep_crossed(p, v, r, h, self.cylinder_axis[j], o.w / 2, o.h / 2)
+        if j in self.tilted:
+            return sweep_tilted(self.tilted[j], p, v, r, h)
+        if self.turned[j]:
+            p, v = p @ self.axes[j], v @ self.axes[j]
+        w, d, l = self.local_half[j] if self.turned[j] else self.half[j]
+        return sweep(p, v, r + w if o.round else r, h + l, None if o.round else (w, d))
+
     def collision(self, old, pos, prev_rot, rot):
         delta = np.abs(pos - old)
         mid = (old + pos) * 0.5
@@ -256,35 +269,9 @@ class World:
         ).all(axis=2)
         for i, j in zip(*np.nonzero(near)):
             p, v = parts(i)
-            o = self.objects[j]
-            p = p - self.centers[j]
-            if o.round and self.cylinder_axis[j] != 2:
-                axis = self.cylinder_axis[j]
-                if any(
-                    sweep_crossed(p[k], v[k], r, h, axis, o.w / 2, o.h / 2)
-                    for k, (_, _, _, r, h) in enumerate(PARTS)
-                ):
-                    return self.ids[i], o.id
-                continue
-            if j in self.tilted:
-                if any(
-                    sweep_tilted(self.tilted[j], p[k], v[k], r, h)
-                    for k, (_, _, _, r, h) in enumerate(PARTS)
-                ):
-                    return self.ids[i], o.id
-                continue
-            if self.turned[j]:
-                p, v = p @ self.axes[j], v @ self.axes[j]
-            w, d, l = self.local_half[j] if self.turned[j] else self.half[j]
             for k, (_, _, _, r, h) in enumerate(PARTS):
-                if sweep(
-                    p[k],
-                    v[k],
-                    r + w if o.round else r,
-                    h + l,
-                    None if o.round else (w, d),
-                ):
-                    return self.ids[i], o.id
+                if self.sweep_part(j, p[k], v[k], r, h):
+                    return self.ids[i], self.objects[j].id
         a, b = self.pairs
         close = (
             np.abs(mid[a] - mid[b]) <= 2 * REACH + (delta[a] + delta[b]) * 0.5

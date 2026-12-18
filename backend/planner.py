@@ -24,7 +24,7 @@ def visible(start, ends, low, high):
     return ~hit.any(axis=1)
 
 
-def plan_leg(world, positions, goal):
+def plan_leg(world, positions, goal, *, margin=MARGIN, floor=None):
     """A* on visible corners. Inflate obstacles by the entire formation's footprint.
 
     Treat round obstacles as bounding boxes and conservatively project every
@@ -35,11 +35,10 @@ def plan_leg(world, positions, goal):
     goal = np.asarray(goal, dtype=float)
     offsets = positions - start
     lower, upper = offsets.min(axis=0), offsets.max(axis=0)
-    low = world.centers - world.half - upper - MARGIN
-    high = world.centers + world.half - lower + MARGIN
-    active = (low[:, 2] <= max(start[2], goal[2])) & (
-        high[:, 2] >= min(start[2], goal[2])
-    )
+    low = world.centers - world.half - upper - margin
+    high = world.centers + world.half - lower + margin
+    bottom = min(start[2], goal[2]) if floor is None else floor
+    active = (low[:, 2] <= max(start[2], goal[2])) & (high[:, 2] >= bottom)
     low, high = low[active, :2], high[active, :2]
     direct = [start.tolist(), goal.tolist()]
     if not len(low) or visible(start[:2], goal[None, :2], low, high)[0]:

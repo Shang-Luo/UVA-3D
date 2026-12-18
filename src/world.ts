@@ -4,8 +4,10 @@ import {
   modelTargets,
   newObstacle,
   visiblePlacement,
+  translateGroup,
 } from "./placement";
-import { placeObstacle } from "./container";
+import { cuboid, placeObstacle } from "./container";
+import { DronePreview } from "./drone-preview";
 import { RotationRings } from "./rotation-rings";
 import { PointMap } from "./pointmap";
 import { CameraKeys } from "./navigation";
@@ -145,6 +147,7 @@ export class World {
     fill: T.Mesh;
   }[] = [];
   private routePath?: T.Line;
+  formationPreview = new DronePreview();
   rotationRings = new RotationRings();
   projectSelection?: () => void;
   axisDragging = false;
@@ -192,7 +195,7 @@ export class World {
   scaleNote = document.createElement("span");
   cameraMode = (v: View) => {};
   select = (i: number) => {};
-  edit = (index: number, coords?: number[]) => {};
+  edit = (index: number, coords?: number[], additive?: boolean) => {};
   readonly pacer = new FramePacer();
   readonly meter = new RateMeter();
   private trailsChanged = false;
@@ -219,6 +222,11 @@ export class World {
   private targets = modelTargets([]);
   private guides = new T.Group();
   private solids: T.Mesh[] = [];
+  private snapSurfaces: T.Group[] = [];
+  private selection: number[] = [];
+  dragSnap = { grid: false, models: false };
+  cancelObjectDrag?: () => void;
+  moveObstacles = (obstacles: Scene["obstacles"]) => {};
   private cursor?: T.Vector2;
   private placementNote = document.createElement("div");
 
@@ -273,6 +281,11 @@ export class World {
     canvas.addEventListener("auxclick", (e) => {
       if (e.button === 1) e.preventDefault();
     });
+    canvas.addEventListener(
+      "pointerdown",
+      (e) => this.startObjectDrag(e),
+      true,
+    );
     this.orbit = new OrbitControls(this.camera, canvas);
     this.keys = new CameraKeys(this.camera.position, this.orbit.target, () => {
       if (this.view !== "orbit") {
@@ -322,6 +335,7 @@ export class World {
       this.drop,
       this.route,
       this.planned,
+      this.formationPreview,
       this.corners,
       this.trailObjects,
       this.cloud,
@@ -377,7 +391,7 @@ export class World {
           const i = elements.findIndex((v) => v === obj);
           if (i >= 0) {
             if (this.mode === "sim") this.select(i);
-            else this.edit(i);
+            else this.edit(i, undefined, e.ctrlKey || e.metaKey || e.shiftKey);
           }
           return;
         }
@@ -404,11 +418,170 @@ export class World {
     };
     this.raf = requestAnimationFrame(draw);
   }
-  setPlacement(kind: Kind | null, ground: boolean, models: boolean) {
+  private startObjectDrag(e: PointerEvent) {
+    if (
+      this.mode !== "map" ||
+      this.placing ||
+      !this.selection.length ||
+      this.axisDragging ||
+      e.button !== 0 ||
+      !e.isPrimary ||
+      e.shiftKey ||
+      e.ctrlKey ||
+      e.metaKey
+    )
+      return;
+    const canvas = this.renderer.domElement;
+    const rayAt = (event: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect(),
+        rc = new T.Raycaster();
+      rc.setFromCamera(
+        new T.Vector2(
+          ((event.clientX - rect.left) * 2) / rect.width - 1,
+          1 - ((event.clientY - rect.top) * 2) / rect.height,
+        ),
+        this.camera,
+      );
+      return rc;
+    };
+    const hit = rayAt(e).intersectObjects(this.objects, true)[0];
+    if (!hit) return;
+    let node = hit.object;
+    while (node.parent && node.parent !== this.root) node = node.parent;
+    const lead = this.objects.indexOf(node as T.Group);
+    const indices = this.selection;
+    if (!indices.includes(lead)) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    const cfg = this.cfg,
+      o = cfg.obstacles[lead];
+    const plane = new T.Plane(UP, -hit.point.y);
+    const listeners = new AbortController();
+    const opts = { signal: listeners.signal, capture: true };
+    const originals = indices.map((i) => this.objects[i].position.clone());
+    const materials = new Map<T.Material, number>();
+    let moved = false;
+    let next: Scene["obstacles"] | undefined;
+    this.axisDragging = true;
+    this.orbit.enabled = false;
+    const move = (p: PointerEvent) => {
+      if (p.pointerId !== e.pointerId) return;
+      if (!moved) {
+        if (Math.hypot(p.clientX - e.clientX, p.clientY - e.clientY) <= 4)
+          return;
+        moved = true;
+        this.host.classList.add("draggingObject");
+        for (const i of indices)
+          this.objects[i].traverse((child) => {
+            if (!(child instanceof T.Mesh)) return;
+            const m = child.material;
+            materials.set(m, m.opacity);
+            m.transparent = true;
+            m.opacity = 0.5;
+            m.depthWrite = false;
+            m.needsUpdate = true;
+          });
+        this.prepareTargets(
+          this.dragSnap.grid || !this.dragSnap.models,
+          this.dragSnap.models,
+          indices,
+        );
+      }
+      const rc = rayAt(p);
+      const position = rc.ray.intersectPlane(plane, new T.Vector3());
+      if (!position) return;
+      const delta = position.sub(hit.point);
+      const proposed: V = [
+        +(o.x + delta.x).toFixed(2),
+        +(o.y - delta.z).toFixed(2),
+        o.z,
+      ];
+      const dest = this.locate(rc, { proposed, free: p.altKey });
+      const valid = dest && translateGroup(cfg.obstacles, indices, lead, dest);
+      this.dirty = true;
+      if (!valid) {
+        this.placementNote.textContent = "超出地图范围 · 保留上次有效位置";
+        this.placementNote.hidden = false;
+        return;
+      }
+      next = valid;
+      const offset = new T.Vector3(dest[0] - o.x, dest[2] - o.z, o.y - dest[1]);
+      indices.forEach((i, k) =>
+        this.objects[i].position.copy(originals[k]).add(offset),
+      );
+      this.corners.position.copy(offset);
+    };
+    const finish = (cancel: boolean) => {
+      listeners.abort();
+      this.cancelObjectDrag = undefined;
+      this.axisDragging = false;
+      this.orbit.enabled = true;
+      this.host.classList.remove("draggingObject");
+      if (canvas.hasPointerCapture(e.pointerId))
+        canvas.releasePointerCapture(e.pointerId);
+      this.down = [-1e8, -1e8];
+      for (const [m, opacity] of materials) {
+        m.opacity = opacity;
+        m.transparent = opacity < 1;
+        m.depthWrite = !m.transparent;
+        m.needsUpdate = true;
+      }
+      this.hidePlacement();
+      this.corners.position.set(0, 0, 0);
+      indices.forEach((i, k) => this.objects[i].position.copy(originals[k]));
+      this.dirty = true;
+      if (cancel) return;
+      if (!moved) {
+        this.edit(lead);
+        return;
+      }
+      if (next) this.moveObstacles(next);
+    };
+    const cancel = () => finish(true);
+    this.cancelObjectDrag = cancel;
+    canvas.addEventListener("pointermove", move, opts);
+    canvas.addEventListener(
+      "pointerup",
+      (p) => {
+        if (p.pointerId !== e.pointerId) return;
+        p.stopImmediatePropagation();
+        move(p);
+        finish(false);
+      },
+      opts,
+    );
+    canvas.addEventListener("pointercancel", cancel, opts);
+    canvas.addEventListener("lostpointercapture", cancel, opts);
+    // The wheel hides when a drag begins, blurring its last focused button.
+    // A focus change within the document must not cancel pointer capture.
+    window.addEventListener("blur", cancel, { signal: listeners.signal });
+    window.addEventListener(
+      "keydown",
+      (key) => {
+        if (key.key === "Escape") {
+          key.stopImmediatePropagation();
+          cancel();
+        }
+      },
+      opts,
+    );
+  }
+
+  private prepareTargets(
+    ground: boolean,
+    models: boolean,
+    exclude: number[] = [],
+  ) {
     this.groundSnap = ground;
-    this.targets = modelTargets(models && kind ? this.cfg.obstacles : []);
+    this.snapSurfaces = models
+      ? this.objects.filter((_, i) => !exclude.includes(i))
+      : [];
+    this.targets = modelTargets(
+      models ? this.cfg.obstacles.filter((_, i) => !exclude.includes(i)) : [],
+    );
     this.solids = [];
-    if (kind && (models || ground)) {
+    if (models || ground) {
       this.root.traverseVisible((obj) => {
         if (
           !(obj instanceof T.Mesh) ||
@@ -422,6 +595,9 @@ export class World {
         this.solids.push(obj);
       });
     }
+  }
+  setPlacement(kind: Kind | null, ground: boolean, models: boolean) {
+    this.prepareTargets(!!kind && ground, !!kind && models);
     const draft = kind ? newObstacle(this.cfg.obstacles, kind) : null;
     if (this.placing?.kind !== draft?.kind || this.placing?.id !== draft?.id) {
       this.hidePlacement();
@@ -461,12 +637,15 @@ export class World {
     this.snapBalls.count = 0;
     this.placementNote.hidden = true;
   }
-  private locate(rc: T.Raycaster): V | undefined {
+  private locate(
+    rc: T.Raycaster,
+    drag?: { proposed: V; free: boolean },
+  ): V | undefined {
     this.hidePlacement();
     const floor = rc.ray.intersectPlane(new T.Plane(UP, 0), new T.Vector3());
     this.root.updateMatrixWorld();
     const hit = this.targets.anchors.length
-      ? rc.intersectObjects(this.objects, true)[0]?.point
+      ? rc.intersectObjects(this.snapSurfaces, true)[0]?.point
       : undefined;
     const p = hit ?? floor;
     if (!p || Math.max(Math.abs(p.x), Math.abs(p.z)) > MAP_HALF) return;
@@ -479,6 +658,7 @@ export class World {
       this.solids,
       width,
       height,
+      drag && { free: drag.free, grid: this.dragSnap.grid },
     );
     this.guides.visible = faces.length > 0;
     let count = 0;
@@ -525,11 +705,8 @@ export class World {
       (!floor || Math.max(Math.abs(floor.x), Math.abs(floor.z)) > MAP_HALF)
     )
       return;
-    const result: V = selected ?? [
-      +floor!.x.toFixed(2),
-      +(-floor!.z).toFixed(2),
-      0,
-    ];
+    const result: V = selected ??
+      drag?.proposed ?? [+floor!.x.toFixed(2), +(-floor!.z).toFixed(2), 0];
     const matrix = new T.Matrix4();
     const color = new T.Color();
     const markers = [...nearby, ...faces.map((f) => f.center)];
@@ -553,7 +730,7 @@ export class World {
     this.snapBalls.instanceMatrix.needsUpdate = true;
     if (this.snapBalls.instanceColor)
       this.snapBalls.instanceColor.needsUpdate = true;
-    this.preview.visible = true;
+    this.preview.visible = !drag;
     this.preview.position.set(result[0], result[2], -result[1]);
     this.placementNote.hidden = false;
     this.placementNote.textContent =
@@ -561,7 +738,9 @@ export class World {
         ? "面中心  "
         : selected
           ? "已吸附  "
-          : "预览  ") +
+          : drag
+            ? "移动  "
+            : "预览  ") +
       result.map((n, i) => "XYZ"[i] + " " + n.toFixed(2)).join("   ") +
       " m";
     return result;
@@ -618,6 +797,7 @@ export class World {
     this.dirty = true;
   }
   setScene(cfg: Scene) {
+    this.cancelObjectDrag?.();
     const reuse =
       this.cfg &&
       this.cfg.terrain === cfg.terrain &&
@@ -730,7 +910,7 @@ export class World {
       this.route.add(this.routePath);
     }
     this.previewRoute(cfg.waypoints, -1);
-    this.selectObject(-1);
+    this.selectObjects([]);
     this.dirty = true;
   }
   // During a drag only the route overlay changes. Send the scene to the
@@ -771,43 +951,49 @@ export class World {
     this.routePoints = points;
     this.dirty = true;
   }
-  selectObject(i: number) {
+  selectObjects(indices: number[]) {
+    this.selection = indices;
     const prev = this.focusObstacle;
-    if (this.cfg.obstacles[prev]?.kind === "container" && this.objects[prev]) {
-      this.previewContainer(prev, this.cfg.obstacles[prev], false);
+    if (cuboid(this.cfg.obstacles[prev]) && this.objects[prev]) {
+      this.previewCuboid(prev, this.cfg.obstacles[prev], false);
     }
-    this.focusObstacle = i;
+    this.focusObstacle = indices.length === 1 ? indices[0] : -1;
     clear(this.corners);
-    const o = this.objects[i];
-    if (o && this.cfg.obstacles[i].kind === "container") {
-      const box = new T.BoxGeometry();
-      const edges = new T.LineSegments(
-        new T.EdgesGeometry(box),
-        new T.LineBasicMaterial({
-          color: 0x07ffd2,
-          depthTest: false,
-          transparent: true,
-        }),
-      );
-      box.dispose();
-      edges.renderOrder = 15;
-      this.corners.add(edges);
-      this.previewContainer(i, this.cfg.obstacles[i], false);
-    } else if (o) {
-      const corners = new T.BoxHelper(o, 0x07ffd2);
-      corners.material.depthTest = false;
-      corners.renderOrder = 15;
-      this.corners.add(corners);
+    for (const i of indices) {
+      const o = this.objects[i];
+      if (!o) continue;
+      if (cuboid(this.cfg.obstacles[i])) {
+        const box = new T.BoxGeometry();
+        const edges = new T.LineSegments(
+          new T.EdgesGeometry(box),
+          new T.LineBasicMaterial({
+            color: 0x07ffd2,
+            depthTest: false,
+            transparent: true,
+          }),
+        );
+        box.dispose();
+        edges.renderOrder = 15;
+        edges.position.copy(o.position);
+        edges.rotation.copy(o.rotation);
+        edges.scale.copy(o.scale);
+        this.corners.add(edges);
+      } else {
+        const outline = new T.BoxHelper(o, 0x07ffd2);
+        outline.material.depthTest = false;
+        outline.renderOrder = 15;
+        this.corners.add(outline);
+      }
     }
     this.dirty = true;
   }
-  previewContainer(
+  previewCuboid(
     index: number,
     object: Scene["obstacles"][number],
     ghost: boolean,
   ) {
     const model = this.objects[index];
-    if (!model || this.cfg.obstacles[index]?.kind !== "container") return;
+    if (!model || !cuboid(this.cfg.obstacles[index])) return;
     placeObstacle(model, object);
     model.traverse((child) => {
       if (!(child instanceof T.Mesh)) return;
@@ -1029,11 +1215,12 @@ export class World {
       this.scene.fog = null;
     }
     this.renderer.render(this.scene, this.camera);
-    this.rotationRings.render(
-      this.renderer,
-      this.camera,
-      this.host.clientHeight,
-    );
+    if (!this.cancelObjectDrag)
+      this.rotationRings.render(
+        this.renderer,
+        this.camera,
+        this.host.clientHeight,
+      );
     if (mapping) {
       for (const obj of hidden) obj.visible = true;
       this.scene.background = background;
@@ -1041,6 +1228,7 @@ export class World {
     }
   }
   dispose() {
+    this.cancelObjectDrag?.();
     cancelAnimationFrame(this.raf);
     this.observer.disconnect();
     this.orbit.dispose();

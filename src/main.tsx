@@ -46,6 +46,10 @@ import {
   Orbit,
   LocateFixed,
 } from "lucide-react";
+import { useRouteChecks } from "./route-check";
+import { EditHistory, MAX_UNDO } from "./edit-history";
+import { cuboid } from "./container";
+import { flipRotation } from "./placement";
 import { Simulation } from "./client";
 import {
   LIMIT_KEY,
@@ -83,6 +87,7 @@ import {
   jsonFile,
   download,
   Modal,
+  Num,
   Switch,
 } from "./ui";
 import {
@@ -358,7 +363,12 @@ function App() {
     [frame, setFrame] = useState<Frame>();
   const [mode, setMode] = useState<Mode>("sim"),
     [selected, select] = useState(0),
-    [index, setIndex] = useState(0);
+    [routeIndex, setIndex] = useState(0);
+  const [history] = useState(() => new EditHistory());
+  const [selection, setSelection] = useState<number[]>([]);
+  const [multi, setMulti] = useState(false);
+  const index =
+    mode === "map" ? (selection.length === 1 ? selection[0] : -1) : routeIndex;
   const [routeDraft, setRouteDraft] = useState<Scene>();
   const [snap, setSnap] = useState(false);
   const routeScene = routeDraft ?? cfg;
@@ -367,27 +377,56 @@ function App() {
   const [wheelOpen, setWheelOpen] = useState(true);
   const [groundSnap, setGroundSnap] = useState(false);
   const [modelSnap, setModelSnap] = useState(false);
+  const [sizeSnap, setSizeSnap] = useState(false);
   const [angleSnap, setAngleSnap] = useState(false);
   const mapScene = mapDraft ?? cfg;
   const item = mode === "map" ? mapScene?.obstacles[index] : undefined;
   const toolMode =
     mode === "route" && routeScene?.waypoints[index]
       ? "waypoint"
-      : item?.kind === "container"
+      : cuboid(item)
         ? transform
         : null;
-  function selectObstacle(n: number) {
-    if (n !== index) {
-      setMapDraft(undefined);
-      chooseTransform("translate");
-    }
+  function selectObstacles(indices: number[]) {
+    setMapDraft(undefined);
+    chooseTransform("translate");
     pick(null);
-    setIndex(n);
-    panel("");
+    setSelection(indices);
+    if (!multi || !indices.length) panel("");
+  }
+  function selectObstacle(n: number, additive = false) {
+    selectObstacles(
+      n < 0
+        ? []
+        : multi || additive
+          ? selection.includes(n)
+            ? selection.filter((j) => j !== n)
+            : [...selection, n]
+          : [n],
+    );
+  }
+  function selectAllObstacles() {
+    if (cfg) selectObstacles(cfg.obstacles.map((_, j) => j));
+  }
+  function removeObstacles(all = false) {
+    const base = client.latestScene;
+    if (!base) return;
+    const obstacles = all
+      ? []
+      : base.obstacles.filter((_, j) => !selection.includes(j));
+    const count = base.obstacles.length - obstacles.length;
+    if (!count) return;
+    selectObstacles([]);
+    setMulti(false);
+    applyEdit(
+      { ...base, obstacles },
+      all ? "清空障碍物" : "删除 " + count + " 个障碍物",
+    );
   }
   const [tool, pick] = useState<Kind | null>(null),
     [view, setView] = useState<Cam>("orbit");
   const placing = mode === "map" && tool !== null;
+  const editingObjects = mode === "map" && (placing || selection.length > 0);
   const [menu, setMenu] = useState(""),
     [modal, open] = useState(""),
     [sensor, inspect] = useState("");
@@ -450,8 +489,11 @@ function App() {
       panel("left");
     } else panel("");
     if (mode !== m) {
+      w?.cancelObjectDrag?.();
       setRouteDraft(undefined);
       setMapDraft(undefined);
+      setSelection([]);
+      setMulti(false);
     }
     setMode(m);
     setMenu("");
@@ -481,6 +523,48 @@ function App() {
     log(msg, "success");
     close();
     setMenu("");
+  }
+  function applyEdit(s: Scene, msg: string) {
+    const old = client.latestScene;
+    if (old) history.record(old, s, msg);
+    apply(s, msg);
+  }
+  const routeChecks = useRouteChecks(
+    mode === "route" ? routeScene : undefined,
+    index,
+    setRouteDraft,
+    (s, j, msg) => {
+      applyEdit(s, msg);
+      setIndex(j);
+    },
+    show,
+  );
+  useEffect(() => {
+    if (!w || !cfg) return;
+    w.formationPreview.updateRange(routeChecks.clearance, cfg.drones);
+    w.dirty = true;
+  }, [w, cfg, routeChecks.clearance]);
+  function undoEdit() {
+    const current = client.latestScene;
+    if (!current || w?.axisDragging) return;
+    routeChecks.cancel();
+    const edit = history.undo(current);
+    if (!edit) {
+      show("没有可撤销的编辑");
+      return;
+    }
+    setIndex(-1);
+    selectObstacles([]);
+    setRouteDraft(undefined);
+    apply(edit.scene, "撤销 · " + edit.label);
+    show("已撤销上一步编辑");
+  }
+  function replaceWorkspace() {
+    history.clear();
+    setIndex(-1);
+    selectObstacles([]);
+    setMulti(false);
+    setRouteDraft(undefined);
   }
   function record() {
     if (rec) {
@@ -594,15 +678,16 @@ function App() {
     if (!w || !cfg) return;
     w.mode = mode;
     w.selected = i;
-    w.selectObject(mode === "map" ? index : -1);
+    w.selectObjects(mode === "map" ? selection : []);
+    if (editingObjects) w.keys.stopPanning();
     w.select = (n) => {
       select(n);
       if (n !== i) panel("");
     };
-    w.edit = (n, p) => {
+    w.edit = (n, p, additive) => {
       if (n >= 0) {
         if (mode === "map") {
-          selectObstacle(n);
+          selectObstacle(n, additive);
           return;
         }
         setIndex(n);
@@ -622,8 +707,10 @@ function App() {
         const obstacles = [...cfg.obstacles, w.placementAt(p)];
         chooseTransform("translate");
         pick(null);
-        setIndex(obstacles.length - 1);
-        apply({ ...cfg, obstacles }, "已添加" + kinds[tool]);
+        setSelection([obstacles.length - 1]);
+        applyEdit({ ...cfg, obstacles }, "已添加" + kinds[tool]);
+      } else if (mode === "map") {
+        selectObstacles([]);
       } else if (mode === "route") {
         if (routeScene?.waypoints[index]) {
           setIndex(-1);
@@ -632,7 +719,7 @@ function App() {
       }
     };
     w.dirty = true;
-  }, [cfg, mode, index, i, tool, routeScene]);
+  }, [cfg, mode, index, i, tool, routeScene, selection, multi]);
   useEffect(() => {
     if (w && cfg)
       w.previewRoute(
@@ -641,35 +728,74 @@ function App() {
       );
   }, [w, cfg, mode, index, routeDraft]);
   useEffect(() => {
-    if (w && item?.kind === "container")
-      w.previewContainer(index, item, transform === "rotate");
-  }, [w, item, index, transform, cfg, mode]);
+    if (w && item && cuboid(item))
+      w.previewCuboid(index, item, transform !== "translate");
+  }, [w, item, index, transform, cfg, mode, selection, multi]);
   useEffect(() => {
-    if (w && cfg)
+    if (w && cfg) {
+      w.dragSnap = { grid: snap, models: modelSnap };
       w.setPlacement(mode === "map" ? tool : null, groundSnap, modelSnap);
-  }, [w, cfg, mode, tool, groundSnap, modelSnap]);
+      w.moveObstacles = (obstacles) =>
+        applyEdit(
+          { ...cfg, obstacles },
+          "移动 " + selection.length + " 个障碍物",
+        );
+    }
+  }, [w, cfg, mode, tool, groundSnap, modelSnap, snap, selection]);
   useEffect(() => {
     client.watch(drone?.id ?? "", sensor || (layers?.cloud ? "lidar" : ""));
   }, [i, sensor, layers?.cloud, cfg]);
   useEffect(() => {
-    const flip = (e: KeyboardEvent) => {
+    const editKey = (e: KeyboardEvent) => {
       if (
-        !placing ||
         modal ||
         sensor ||
         menu ||
         e.isComposing ||
         e.altKey ||
-        e.metaKey ||
-        !(e.ctrlKey || e.shiftKey) ||
-        !/^Key[WASD]$/.test(e.code) ||
+        e.defaultPrevented ||
         (e.target instanceof HTMLElement &&
           (e.target.isContentEditable ||
             e.target.matches("input,textarea,select,[role=textbox]")))
       )
         return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (ctrl && !e.shiftKey && e.code === "KeyZ") {
+        e.preventDefault();
+        if (!e.repeat) undoEdit();
+        return;
+      }
+      if (mode !== "map") return;
+      if (!placing && ctrl && e.code === "KeyA") {
+        e.preventDefault();
+        if (!w?.axisDragging && !e.repeat) selectAllObstacles();
+        return;
+      }
+      if (!editingObjects) return;
+      if (!placing && (e.key === "Backspace" || e.key === "Delete")) {
+        e.preventDefault();
+        if (!w?.axisDragging && !e.repeat) removeObstacles();
+        return;
+      }
+      if (!/^Key[WASD]$/.test(e.code) || e.metaKey || (!placing && ctrl))
+        return;
       e.preventDefault();
-      if (!e.repeat) w?.flipPlacement(e.code);
+      if (e.repeat || !w || w.axisDragging) return;
+      if (placing) w.flipPlacement(e.code);
+      else {
+        const base = client.latestScene;
+        if (!base) return;
+        const azimuth = w.orbit.getAzimuthalAngle();
+        const obstacles = base.obstacles.map((o, j) =>
+          selection.includes(j)
+            ? { ...o, rotation: flipRotation(o, e.code, azimuth) }
+            : o,
+        );
+        applyEdit(
+          { ...base, obstacles },
+          "旋转 " + selection.length + " 个障碍物",
+        );
+      }
     };
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -695,11 +821,11 @@ function App() {
     const away = (e: MouseEvent) => {
       if (!(e.target as Element).closest(".anchor")) setMenu("");
     };
-    window.addEventListener("keydown", flip, true);
+    window.addEventListener("keydown", editKey, true);
     window.addEventListener("keydown", key);
     window.addEventListener("mousedown", away);
     return () => {
-      window.removeEventListener("keydown", flip, true);
+      window.removeEventListener("keydown", editKey, true);
       window.removeEventListener("keydown", key);
       window.removeEventListener("mousedown", away);
     };
@@ -717,8 +843,7 @@ function App() {
       lastPosition?.[2] ||
         (routeScene.algorithm === "beacon" ? routeScene.drones[0].start[2] : 5),
     ];
-    setIndex(routeScene.waypoints.length);
-    apply(
+    routeChecks.save(
       {
         ...routeScene,
         waypoints: [
@@ -726,6 +851,7 @@ function App() {
           routeScene.algorithm === "beacon" ? waypoint(position) : position,
         ],
       },
+      routeScene.waypoints.length,
       "已添加任务航点",
     );
   }
@@ -963,10 +1089,15 @@ function App() {
           {loaded && mode === "map" && (
             <MapList
               cfg={cfg}
-              index={index}
+              selection={selection}
+              multi={multi}
+              toggleMulti={() => setMulti(!multi)}
+              all={selectAllObstacles}
+              clear={() => open("clear-obstacles")}
               choose={selectObstacle}
               pick={(k) => {
                 selectObstacle(-1);
+                setMulti(false);
                 pick(k);
                 panel("");
               }}
@@ -1004,13 +1135,20 @@ function App() {
                   world={w}
                   index={index}
                   scene={mode === "map" ? mapScene! : routeScene!}
-                  snap={toolMode === "rotate" ? angleSnap : snap}
-                  preview={mode === "map" ? setMapDraft : setRouteDraft}
+                  snap={
+                    toolMode === "rotate"
+                      ? angleSnap
+                      : toolMode === "resize"
+                        ? sizeSnap
+                        : snap
+                  }
+                  preview={mode === "map" ? setMapDraft : routeChecks.restore}
+                  movePoint={routeChecks.drag}
                   save={(s) =>
-                    apply(
+                    applyEdit(
                       s,
                       mode === "map"
-                        ? "已更新集装箱 " + item?.id
+                        ? "已更新障碍物 " + item?.id
                         : "已移动航点 " + (index + 1),
                     )
                   }
@@ -1125,12 +1263,16 @@ function App() {
                 <div className="editHint hud">
                   {mode === "map"
                     ? toolMode === "rotate"
-                      ? "拖动圆环旋转集装箱"
-                      : toolMode === "translate"
-                        ? "拖动箭头平移集装箱"
-                        : tool
-                          ? "单击确认放置" + kinds[tool]
-                          : "选择障碍物进行编辑"
+                      ? "拖动圆环旋转" + kinds[item!.kind]
+                      : toolMode === "resize"
+                        ? "选顶点拖动小箭头 · 对角点固定"
+                        : toolMode === "translate"
+                          ? "拖动箭头或模型平移" + kinds[item!.kind]
+                          : tool
+                            ? "单击确认放置" + kinds[tool]
+                            : selection.length
+                              ? "已选 " + selection.length + " 个 · WASD 旋转"
+                              : "选择障碍物进行编辑"
                     : routeScene?.waypoints[index]
                       ? "拖动箭头调整，点地面取消选中"
                       : "点击地面添加航点"}
@@ -1247,9 +1389,14 @@ function App() {
             </>
           )}
         </main>
-        {loaded && !menu && wheelOpen && (toolMode || placing) && (
+        {loaded && !menu && wheelOpen && (toolMode || editingObjects) && (
           <ToolWheel
-            mode={toolMode ?? "place"}
+            mode={toolMode ?? (placing ? "place" : "object")}
+            canResize={item?.kind === "box"}
+            sizeSnap={sizeSnap}
+            toggleSize={() => setSizeSnap((v) => !v)}
+            objectSnap={modelSnap}
+            toggleObject={() => setModelSnap((v) => !v)}
             choose={chooseTransform}
             snap={placing ? groundSnap : snap}
             angleSnap={placing ? modelSnap : angleSnap}
@@ -1339,6 +1486,8 @@ function App() {
             <MapDetails
               key={item?.id}
               item={item}
+              resizing={toolMode === "resize"}
+              count={selection.length}
               placing={tool}
               set={(o) =>
                 setMapDraft({
@@ -1347,7 +1496,7 @@ function App() {
                 })
               }
               save={(o) =>
-                apply(
+                applyEdit(
                   {
                     ...cfg,
                     obstacles: cfg.obstacles.map((a, j) =>
@@ -1357,16 +1506,7 @@ function App() {
                   "已更新障碍物",
                 )
               }
-              remove={() => {
-                apply(
-                  {
-                    ...cfg,
-                    obstacles: cfg.obstacles.filter((_, j) => index !== j),
-                  },
-                  "已移除障碍物",
-                );
-                selectObstacle(-1);
-              }}
+              remove={() => removeObstacles()}
             />
           )}
           {loaded && mode === "route" && (
@@ -1375,10 +1515,8 @@ function App() {
               i={index}
               cfg={routeScene!}
               set={setRouteDraft}
-              save={(s, j) => {
-                apply(s, "已更新任务航线");
-                setIndex(j);
-              }}
+              clearance={routeChecks.clearance}
+              save={(s, j) => routeChecks.save(s, j, "已更新任务航线")}
             />
           )}
         </aside>
@@ -1417,10 +1555,14 @@ function App() {
         <div className="spacer" />
         <span
           className="keyHint"
-          title="W/S 前后平移，A/D 左右平移，Q/E 围绕视图中心旋转"
+          title={
+            editingObjects
+              ? "W/S 前后翻转，A/D 左右翻转，Q/E 环绕"
+              : "W/S 前后平移，A/D 左右平移，Q/E 围绕视图中心旋转"
+          }
         >
           <Keyboard />
-          WASD 平移 · Q/E 环绕
+          WASD {editingObjects ? "旋转" : "平移"} · Q/E 环绕
         </span>
         <span>
           <MousePointer2 />
@@ -1437,6 +1579,28 @@ function App() {
       </footer>
       {loaded && (
         <>
+          {modal === "clear-obstacles" && (
+            <Modal title="清空障碍物" close={close}>
+              <div className="body">
+                <p>
+                  将移除地图中全部 {cfg.obstacles.length}{" "}
+                  个障碍物，保留无人机和航点。可用 Ctrl + Z 撤销。
+                </p>
+              </div>
+              <footer>
+                <button className="sub" onClick={close}>
+                  取消
+                </button>
+                <button
+                  className="danger"
+                  onClick={() => removeObstacles(true)}
+                >
+                  <Trash2 />
+                  确认清空
+                </button>
+              </footer>
+            </Modal>
+          )}
           {modal === "logs" && (
             <Modal title="事件日志" close={close}>
               <div className="body">
@@ -1477,7 +1641,10 @@ function App() {
             <Algorithms
               client={client}
               cfg={cfg}
-              apply={(s) => apply(s, "算法已更新")}
+              apply={(s) => {
+                if (cfg.algorithm !== s.algorithm) replaceWorkspace();
+                apply(s, "算法已更新");
+              }}
               close={close}
             />
           )}
@@ -1518,7 +1685,7 @@ function App() {
                     const s = await fetch("/api/demo/" + chooseTerrain).then(
                       (r) => r.json(),
                     );
-                    setIndex(0);
+                    replaceWorkspace();
                     if (
                       chooseTerrain === "slalom" ||
                       chooseTerrain === "beacon"
@@ -1545,10 +1712,28 @@ function App() {
                   physicsHz={frame.physicsHz}
                   speed={client.speed}
                 />
+                <h4>编辑历史</h4>
+                <Num
+                  label="撤销步数"
+                  n={history.capacity}
+                  min={1}
+                  max={MAX_UNDO}
+                  step={1}
+                  unit="步"
+                  set={(value) => {
+                    history.capacity = value;
+                    rerender((v) => v + 1);
+                  }}
+                />
+                <p>
+                  Ctrl + Z 撤销最近的障碍物或航点编辑，当前可撤销 {history.size}{" "}
+                  步。刷新、切换场景或算法时清空历史。
+                </p>
                 <h4>视角操作</h4>
                 <p>
                   W/S 前后平移，A/D 左右平移，Q/E
-                  围绕视图中心向左或向右旋转。左键拖动旋转，中键拖动平移，滚轮以指针位置为中心缩放。以上操作只改变视角。
+                  围绕视图中心向左或向右旋转。左键拖动旋转，中键拖动平移，滚轮以指针位置为中心缩放。选中或预览障碍物时，WASD
+                  改为旋转模型，点空地取消选中后恢复平移。
                 </p>
                 <h4>场景配置</h4>
                 <p>
@@ -1587,7 +1772,7 @@ function App() {
                         try {
                           const s = JSON.parse(await f.text());
                           if (!s || s.algorithm === "custom") throw Error();
-                          setIndex(0);
+                          replaceWorkspace();
                           apply(s, "已请求加载场景", 0);
                         } catch {
                           setError("请导入有效的场景 JSON 文件。");
