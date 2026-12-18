@@ -53,7 +53,7 @@ export type Scene = {
   vision: Sensor;
   cruise: number;
   loop: boolean;
-  algorithm: "formation" | "avoid" | "custom" | "hover" | "beacon";
+  algorithm: "custom" | "beacon";
 };
 export type DroneState = {
   id: string;
@@ -62,6 +62,7 @@ export type DroneState = {
   rpy: V;
   battery: number;
   sensors?: Record<string, any>;
+  samples?: Record<string, any[]>;
 };
 export type Frame = {
   tick: number;
@@ -95,6 +96,7 @@ export const terrains = {
   slalom: "错列墙避障",
   beacon: "单机信标导航",
   vertical: "高低穿越",
+  challenge: "极限障碍长廊",
 };
 export const kinds = {
   box: "长方体",

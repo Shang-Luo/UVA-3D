@@ -5,7 +5,6 @@ from pydantic import ValidationError
 
 from backend.geometry import World, rotation
 from backend.model import Aircraft, Obstacle, Scene
-from backend.planner import plan_leg
 
 
 def fixture(angles):
@@ -47,16 +46,15 @@ def contact(world, p, q=None):
 
 
 class ContainerTests(unittest.TestCase):
-    def test_yaw_changes_rays_sweep_and_planner(self):
+    def test_yaw_changes_rays_and_sweep(self):
         flat = World(fixture((0, 0, 0)))
         yaw = World(fixture((0, 0, 90)))
         self.assertAlmostEqual(cast(flat, (-5, 0, 3), (1, 0, 0))[0], 2)
         self.assertAlmostEqual(cast(yaw, (-5, 0, 3), (1, 0, 0))[0], 4)
         self.assertIsNone(contact(flat, (0, 2.6, 3)))
         self.assertEqual(contact(yaw, (0, 2.6, 3)), ("A", "cargo"))
-        start = np.array([[-8, 3.0, 3.0]])
-        self.assertEqual(len(plan_leg(flat, start, [8, 3, 3])), 2)
-        self.assertGreater(len(plan_leg(yaw, start, [8, 3, 3])), 2)
+        self.assertIsNone(contact(flat, (-8, 3, 3), (8, 3, 3)))
+        self.assertEqual(contact(yaw, (-8, 3, 3), (8, 3, 3)), ("A", "cargo"))
 
     def test_tilted_box_is_not_its_bounding_box(self):
         w = World(fixture((0, 45, 0)))

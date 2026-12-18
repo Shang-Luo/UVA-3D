@@ -50,7 +50,7 @@ import { useRouteChecks } from "./route-check";
 import { EditHistory, MAX_UNDO } from "./edit-history";
 import { cuboid } from "./container";
 import { flipRotation } from "./placement";
-import { Simulation } from "./client";
+import { Simulation, restoreScene } from "./client";
 import {
   LIMIT_KEY,
   MIN_FPS,
@@ -460,13 +460,7 @@ function App() {
   const algo =
     cfg?.algorithm === "beacon"
       ? "单机信标导航"
-      : cfg?.algorithm === "formation"
-        ? "编队巡航"
-        : cfg?.algorithm === "avoid"
-          ? "编队避障"
-          : cfg?.algorithm === "hover"
-            ? "定点悬停"
-            : (client.file?.name ?? "Python");
+      : (client.file?.name ?? "自定义 Python · 待导入");
   function log(text: string, kind = "info") {
     setEvents((prev) => [
       ...prev.slice(-149),
@@ -505,6 +499,8 @@ function App() {
     if (client.playing) {
       client.pause();
       log("仿真已暂停", "warn");
+    } else if (cfg?.algorithm === "custom" && !client.file) {
+      open("algo");
     } else {
       client.play();
       log("仿真开始 · " + algo, "success");
@@ -629,6 +625,7 @@ function App() {
       setError(e);
       log("操作失败", "warn");
     };
+    client.requestScript = () => open("algo");
     client.onStatus = () => rerender((v) => v + 1);
     client.onScene = (s) => {
       const initial = !engine.cfg;
@@ -840,16 +837,12 @@ function App() {
     const position: V = [
       p[0],
       p[1],
-      lastPosition?.[2] ||
-        (routeScene.algorithm === "beacon" ? routeScene.drones[0].start[2] : 5),
+      lastPosition?.[2] || routeScene.drones[0].start[2],
     ];
     routeChecks.save(
       {
         ...routeScene,
-        waypoints: [
-          ...routeScene.waypoints,
-          routeScene.algorithm === "beacon" ? waypoint(position) : position,
-        ],
+        waypoints: [...routeScene.waypoints, waypoint(position)],
       },
       routeScene.waypoints.length,
       "已添加任务航点",
@@ -1282,7 +1275,11 @@ function App() {
                 </div>
               )}
               {frame.beacon && mode === "sim" && (
-                <div className="trial hud" role="group" aria-label="视图切换">
+                <div
+                  className="viewSwitch hud"
+                  role="group"
+                  aria-label="视图切换"
+                >
                   {[false, true].map((on) => (
                     <button
                       key={String(on)}
@@ -1299,37 +1296,6 @@ function App() {
                   ))}
                 </div>
               )}
-              {cfg.terrain === "slalom" &&
-                mode === "sim" &&
-                (cfg.algorithm === "avoid" ||
-                  cfg.algorithm === "formation") && (
-                  <div className="trial hud" role="group" aria-label="避障对照">
-                    <button
-                      aria-pressed={cfg.algorithm === "avoid"}
-                      onClick={() =>
-                        apply(
-                          { ...cfg, algorithm: "avoid" },
-                          "已重置 · 编队避障",
-                        )
-                      }
-                    >
-                      <i />
-                      编队避障
-                    </button>
-                    <button
-                      aria-pressed={cfg.algorithm === "formation"}
-                      onClick={() =>
-                        apply(
-                          { ...cfg, algorithm: "formation" },
-                          "已重置 · 直飞对照",
-                        )
-                      }
-                    >
-                      <i />
-                      直飞对照
-                    </button>
-                  </div>
-                )}
               {frame.blocked && mode === "sim" && (
                 <div className="warning">
                   <AlertTriangle /> 无安全通路，请调整障碍物或航点
@@ -1675,8 +1641,16 @@ function App() {
                 )}
                 {chooseTerrain === "slalom" && (
                   <p>
-                    三架无人机保持队形，前往 18
-                    米外的唯一航点。青色线为规划路线，橙色虚线为直飞路线。切换对照模式后，按播放观察结果。
+                    单机飞往 18
+                    米外的唯一航点。两道错列墙挡住直线航路，观察信标导航如何根据雷达回波调整青色航线。
+                  </p>
+                )}
+                {chooseTerrain === "challenge" && (
+                  <p>
+                    高难度 · 96 米 · 6
+                    个航点。飞越错列墙，穿过高低门、柱阵和集装箱间隙。第 3
+                    点降落后自动复飞，第 6
+                    点着陆结束。建议切换到跟随视角观察避障。
                   </p>
                 )}
                 <p>
@@ -1698,7 +1672,8 @@ function App() {
                     if (
                       chooseTerrain === "slalom" ||
                       chooseTerrain === "beacon" ||
-                      chooseTerrain === "vertical"
+                      chooseTerrain === "vertical" ||
+                      chooseTerrain === "challenge"
                     ) {
                       go("sim");
                       w.setLayer("paths", true);
@@ -1753,18 +1728,7 @@ function App() {
                 <div className="actions">
                   <button
                     className="sub"
-                    onClick={() =>
-                      jsonFile(
-                        {
-                          ...cfg,
-                          algorithm:
-                            cfg.algorithm === "custom"
-                              ? "hover"
-                              : cfg.algorithm,
-                        },
-                        "AeroSwarm",
-                      )
-                    }
+                    onClick={() => jsonFile(cfg, "AeroSwarm")}
                   >
                     <Download />
                     导出场景
@@ -1780,8 +1744,8 @@ function App() {
                         const f = e.target.files?.[0];
                         if (!f) return;
                         try {
-                          const s = JSON.parse(await f.text());
-                          if (!s || s.algorithm === "custom") throw Error();
+                          const s = restoreScene(JSON.parse(await f.text()));
+                          client.file = undefined;
                           replaceWorkspace();
                           apply(s, "已请求加载场景", 0);
                         } catch {

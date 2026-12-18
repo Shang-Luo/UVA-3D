@@ -53,18 +53,25 @@ def conflicts(world, centers):
     return ""
 
 
-def touchdown_center(world, center, radius):
-    """Check only static rest poses inside the pad, never a descent path."""
-    near = np.flatnonzero(
+def touchdown_center(world, centers, radius):
+    """Find one shared XY offset keeping every displayed rest pose clear."""
+    center = centers[0]
+    offsets = centers - center
+    near = np.argwhere(
         (
-            np.abs(world.centers - center)
+            np.abs(world.centers - centers[:, None])
             <= world.half + [radius + REACH, radius + REACH, HALF_HEIGHT]
-        ).all(axis=1)
+        ).all(axis=2)
     )
 
-    def occupied(j, x, y):
+    def occupied(pair, x, y):
+        i, j = pair
         return world.sweep_part(
-            j, np.array([x, y, REST_HEIGHT]), STATIONARY, REACH, HALF_HEIGHT
+            j,
+            np.array([x, y, REST_HEIGHT]) + offsets[i],
+            STATIONARY,
+            REACH,
+            HALF_HEIGHT,
         )
 
     # Refine just the boundary of the obstructed region. All collision
@@ -80,7 +87,7 @@ def touchdown_center(world, center, radius):
             continue
         scale = radius / max(radius, math.hypot(dx, dy))
         a, b = np.clip(center[:2] + np.array([dx, dy]) * scale, -MAP_HALF, MAP_HALF)
-        blocker = next((j for j in near if occupied(j, a, b)), None)
+        blocker = next((pair for pair in near if occupied(pair, a, b)), None)
         if blocker is None:
             return (a, b, REST_HEIGHT)
         if h <= 0.01 or all(
@@ -99,10 +106,8 @@ def check_route(req: RouteRequest):
     offsets = starts - starts[0]
     a, b = world.pairs
     separation = np.abs(offsets[a] - offsets[b])
-    overlap = np.flatnonzero(
-        (np.linalg.norm(separation[:, :2], axis=1) <= 2 * REACH)
-        & (separation[:, 2] <= 2 * HALF_HEIGHT)
-    )
+    horizontal_overlap = np.linalg.norm(separation[:, :2], axis=1) <= 2 * REACH
+    flight_overlap = horizontal_overlap & (separation[:, 2] <= 2 * HALF_HEIGHT)
 
     def evaluate(index, position):
         point = scene.waypoints[index]
@@ -110,14 +115,15 @@ def check_route(req: RouteRequest):
         centers = position + offsets
         if landing:
             centers[:, 2] = REST_HEIGHT
+        overlap = np.flatnonzero(horizontal_overlap if landing else flight_overlap)
         if overlap.size:
             k = overlap[0]
             reason = f"{world.ids[a[k]]} 与 {world.ids[b[k]]} 的占用范围重叠"
         elif landing:
-            candidate = touchdown_center(world, centers[0], point.radius)
+            candidate = touchdown_center(world, centers, point.radius)
             reason = "降落范围内没有足够的着地空间" if candidate is None else ""
             if candidate is not None:
-                centers[0] = candidate
+                centers += candidate - centers[0]
         else:
             reason = conflicts(world, centers)
         return {

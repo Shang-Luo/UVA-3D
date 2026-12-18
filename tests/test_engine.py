@@ -15,16 +15,19 @@ from backend.model import RATES, Aircraft, Obstacle, Scene, demo
 class EngineTest(unittest.TestCase):
     def test_all_rates_and_payloads(self):
         cfg = demo("grid")
-        cfg.drones = cfg.drones[:2]
+        cfg.drones.append(Aircraft(id="UAV-02", start=(-3, -1, 4.8)))
         for sensor in cfg.drones[0].sensors.values():
             sensor.enabled = True
         cfg.vision.enabled = True
-        cfg.algorithm = "hover"
+        cfg.algorithm = "custom"
         cfg.drones[0].sensors["rgb"].directions = ["front", "left", "back", "down"]
         cfg.drones[0].sensors["depth"].directions = ["down"]
         e = Engine(cfg)
+        self.assertEqual(e.readings[0]["radio"]["peers"][0]["message"], "HELLO UAV-02")
         ticks = Counter()
         for _ in range(200):
+            if e.commands is None:
+                e.control({})
             self.assertTrue(e.advance())
             for name, s in dict(**e.readings[0], vision=e.vision).items():
                 if s["time"] == e.tick / 200:
@@ -37,7 +40,7 @@ class EngineTest(unittest.TestCase):
         np.testing.assert_allclose(d["imu"]["acceleration"], [0, 0, 9.80665])
         np.testing.assert_allclose(d["imu"]["gyro"], 0)
         self.assertEqual(d["flow"]["velocity"], [0, 0])
-        self.assertEqual(d["radio"]["peers"][0]["message"], "HELLO UAV-02")
+        self.assertEqual(d["radio"]["peers"][0]["message"], "")
         self.assertEqual(len(d["neighbors"]["peers"]), 1)
         self.assertAlmostEqual(d["uwb"]["peers"][0]["distance"], math.dist(*e.pos))
         self.assertAlmostEqual(d["baro"]["height"], 4.8)
@@ -69,6 +72,7 @@ class EngineTest(unittest.TestCase):
         self.assertFalse(sweep((1.19, 1.19, 0), (0, 0, 0), 0.2, 0.2, (1, 1)))
         self.assertTrue(sweep((1.1, 1.1, 0), (0, 0, 0), 0.2, 0.2, (1, 1)))
         cfg = demo("grid")
+        cfg.algorithm = "custom"
         cfg.drones = [
             Aircraft(start=(0, 0, 2), id="A", yaw=0),
             Aircraft(start=(4, 0, 2), id="B", yaw=0),
@@ -93,6 +97,7 @@ class EngineTest(unittest.TestCase):
 
     def test_custom(self):
         cfg = demo()
+        cfg.drones.append(Aircraft(id="UAV-02", start=(-3, -1, 3)))
         cfg.algorithm = "custom"
         e, f = handle(Engine(cfg), json.dumps({"steps": 10}))
         self.assertTrue(json.loads(f)["needControl"])
@@ -123,9 +128,8 @@ class EngineTest(unittest.TestCase):
             self.assertTrue(e.advance(), e.contact)
             reached.add(e.target)
         self.assertEqual(reached, {0, 1, 2, 3})
-        np.testing.assert_allclose(
-            e.pos[1:] - e.pos[0], e.starts[1:] - e.starts[0], atol=0.001
-        )
+        self.assertIsNone(e.contact)
+        self.assertFalse(e.blocked)
 
     def test_clock_metadata(self):
         engine = Engine(demo("grid"))

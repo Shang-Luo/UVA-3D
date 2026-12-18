@@ -779,6 +779,10 @@ export class World {
       target.set(0, 2.65, 0);
       this.camera.position.set(16, 4.15, 1.45);
     }
+    if (this.cfg?.terrain === "challenge") {
+      target.set(0, 1.8, 7.5);
+      this.camera.position.set(55, 71, 53);
+    }
     if (view === "overview") {
       // The short screen axis always spans 48 degrees, including on portrait displays.
       target.set(0, 0, 0);
@@ -786,7 +790,11 @@ export class World {
     }
     if (view === "top") {
       target.set(0, 0, -2);
-      this.camera.position.set(0, 38, -1.995);
+      this.camera.position.set(
+        0,
+        this.cfg?.terrain === "challenge" ? 135 : 38,
+        -1.995,
+      );
     }
     if (view === "front") {
       target.set(0, 4, 0);
@@ -808,16 +816,12 @@ export class World {
       JSON.stringify(this.cfg.obstacles) === JSON.stringify(cfg.obstacles);
     const changeTerrain = this.cfg?.terrain !== cfg.terrain;
     const enablePlanning =
-      this.cfg?.algorithm !== cfg.algorithm &&
-      (cfg.algorithm === "avoid" || cfg.algorithm === "beacon");
+      this.cfg?.algorithm !== cfg.algorithm && cfg.algorithm === "beacon";
     this.pointMap.reset(cfg.drones[0].start);
     if (changeTerrain || cfg.algorithm !== "beacon") this.mapView = false;
     this.cfg = cfg;
     if (changeTerrain) {
-      this.layers.paths =
-        cfg.terrain === "slalom" ||
-        cfg.algorithm === "avoid" ||
-        cfg.algorithm === "beacon";
+      this.layers.paths = cfg.algorithm === "beacon";
       this.changeView("orbit");
     } else if (enablePlanning) {
       this.layers.paths = true;
@@ -905,12 +909,7 @@ export class World {
         ...cfg.waypoints.map((w) => waypoint(w).position),
       ].map(xyz);
       if (cfg.loop) pts.push(pts[1]);
-      this.routePath = line(
-        pts,
-        cfg.terrain === "slalom" ? 0xffb23b : 0xfff6cf,
-        true,
-        false,
-      );
+      this.routePath = line(pts, 0xfff6cf, true, false);
       this.route.add(this.routePath);
     }
     this.previewRoute(cfg.waypoints, -1);
@@ -922,7 +921,6 @@ export class World {
   previewRoute(points: Scene["waypoints"], selected: number) {
     if (points.length !== this.routeMarkers.length) return;
     let moved = false;
-    const beacon = this.cfg.algorithm === "beacon";
     points.forEach((entry, i) => {
       const el = this.routeTags[i];
       el.classList.toggle("selectedPoint", selected === i);
@@ -932,16 +930,14 @@ export class World {
       const landing = kind === "land";
       el.textContent = (landing ? "↓ " : "") + String(i + 1).padStart(2, "0");
       el.classList.toggle("landing", landing);
-      if (beacon)
-        el.title = (landing ? "降落点" : "中途点") + " · 半径 " + radius + " m";
+      el.title = (landing ? "降落点" : "中途点") + " · 半径 " + radius + " m";
       const { circle, fill, stem } = this.routeMarkers[i];
-      const size = beacon ? radius : 0.45;
-      circle.position.set(w[0], (beacon ? w[2] : 0) + 0.03, -w[1]);
+      circle.position.set(w[0], w[2] + 0.03, -w[1]);
       circle.material.color.setHex(landing ? 0x33fdd0 : 0xffb436);
-      circle.scale.setScalar(size);
+      circle.scale.setScalar(radius);
       fill.visible = landing;
       fill.position.copy(circle.position);
-      fill.scale.setScalar(size);
+      fill.scale.setScalar(radius);
       updateLine(stem, [xyz(w), new T.Vector3(w[0], 0.01, -w[1])]);
     });
     if (moved && this.routePath) {

@@ -1,104 +1,76 @@
-import json
+"""Regression flights for the factory courses, using real sensor observations."""
+
 import unittest
+from typing import get_args
 
 import numpy as np
+from pydantic import ValidationError
 
 from backend.engine import Engine
-from backend.main import handle
-from backend.model import HZ, Aircraft, Obstacle, Scene, demo
+from backend.geometry import REST_HEIGHT
+from backend.model import HZ, Scene, Terrain, demo
 
 
-class PlannerTest(unittest.TestCase):
-    def test_slalom_control_and_detour(self):
-        s = demo("slalom")
-        self.assertEqual(len(s.waypoints), 1)
-        straight = Engine(s.model_copy(update={"algorithm": "formation"}))
-        for _ in range(4 * HZ):
-            if not straight.advance():
+class CourseTest(unittest.TestCase):
+    def test_only_beacon_and_custom_controllers(self):
+        for terrain in get_args(Terrain):
+            cfg = demo(terrain)
+            self.assertEqual(cfg.algorithm, "beacon")
+            self.assertEqual(len(cfg.drones), 1)
+            self.assertTrue(cfg.drones[0].sensors["lidar"].enabled)
+            self.assertEqual(Scene.model_validate(cfg.model_dump()), cfg)
+            custom = Scene.model_validate({**cfg.model_dump(), "algorithm": "custom"})
+            self.assertEqual(custom.waypoints, cfg.waypoints)
+            engine = Engine(custom)
+            self.assertIsNone(engine.nav)
+            self.assertTrue(engine.snapshot()["needControl"])
+        for mode in ["formation", "avoid", "hover"]:
+            with self.assertRaises(ValidationError):
+                Scene.model_validate({**demo().model_dump(), "algorithm": mode})
+
+    def test_slalom(self):
+        cfg = demo("slalom")
+        self.assertEqual(len(cfg.waypoints), 1)
+        engine = Engine(cfg)
+        self.assertGreater(len(engine.plan), 2)
+        for _ in range(25 * HZ):
+            if not engine.advance():
                 break
-        self.assertEqual(straight.contact, ("UAV-01", "OBS-01"))
+        self.assertTrue(engine.finished)
+        self.assertIsNone(engine.contact)
+        self.assertLessEqual(np.linalg.norm(engine.pos[0] - cfg.waypoints[0]), 0.4)
 
-        e = Engine(s)
-        self.assertGreater(len(e.plan), 2)
-        self.assertGreater(max(p[2] for p in e.plan), 4.0)
-        self.assertEqual(e.snapshot()["plan"][-1], list(s.waypoints[0]))
-        for _ in range(20 * HZ):
-            if not e.advance():
-                break
-        self.assertIsNone(e.contact)
-        self.assertTrue(e.finished)
-        self.assertLess(np.linalg.norm(e.pos[0] - s.waypoints[0]), 0.12)
-        np.testing.assert_allclose(e.pos - e.pos[0], e.starts - e.starts[0], atol=1e-6)
-
-    def test_edit_replans_and_respects_followers(self):
-        s = demo("slalom")
-        # Force a horizontal detour to test mirror symmetry separately from
-        # the shorter overflight in the unmodified slalom scene.
-        for o in s.obstacles:
-            o.h = 60
-        before = Engine(s).plan
-        for o in s.obstacles:
-            o.x *= -1
-        after = Engine(s).plan
-        self.assertGreater(before[1][0], 0)
-        self.assertLess(after[1][0], 0)
-        # Leave a straight path for the leader, but obstruct one wingman.
-        s.obstacles = s.obstacles[:1]
-        s.obstacles[0].x = 2.25
-        s.obstacles[0].w = 1.0
-        self.assertGreater(len(Engine(s).plan), 2)
-        s.drones = s.drones[:1]
-        self.assertEqual(len(Engine(s).plan), 2)
-        s.obstacles[0].x = 0
-        s.obstacles[0].h = 0.5
-        self.assertEqual(len(Engine(s).plan), 2)
-
-    def test_unreachable_goal_holds_position(self):
-        s = demo("slalom")
-        s.waypoints = [(0, -3, 2.5)]
-        e, raw = handle(None, json.dumps({"scene": s.model_dump(), "steps": 40}))
-        result = json.loads(raw)
-        self.assertTrue(result["blocked"])
-        self.assertEqual(result["tick"], 0)
-        self.assertFalse(result["finished"])
-        self.assertEqual(result["plan"], [])
-        np.testing.assert_array_equal(e.pos, e.starts)
-
-    def test_default_planner_climbs_and_descends_between_equal_altitudes(self):
-        scene = demo("vertical")
-        s = Scene(
-            drones=scene.drones,
-            obstacles=scene.obstacles,
-            waypoints=[(0, 6, 2.5)],
-            loop=False,
+    def test_challenge_with_climbs_underpasses_and_relaunch(self):
+        cfg = demo("challenge")
+        # No lateral or vertical detour hints in the waypoints.
+        self.assertEqual([p.position[0] for p in cfg.waypoints], [0] * 6)
+        self.assertEqual(
+            {p.position[2] for p in cfg.waypoints if p.kind == "transit"}, {2.5}
         )
-        self.assertEqual(s.algorithm, "avoid")
-        e = Engine(s)
-        self.assertTrue(any(z > 3 for _, _, z in e.plan))
-        self.assertTrue(any(z < 2 for _, _, z in e.plan))
-        for _ in range(16 * HZ):
+        e = Engine(cfg)
+        trace = [e.pos[0].copy()]
+        phases = set()
+        for _ in range(115 * HZ):
             if not e.advance():
                 break
-        self.assertTrue(e.finished)
+            if e.tick % 10 == 0:
+                trace.append(e.pos[0].copy())
+                phases.add((e.target, e.nav.phase))
         self.assertIsNone(e.contact)
+        self.assertFalse(e.blocked)
+        self.assertTrue(e.finished)
+        self.assertEqual({k for k, phase in phases if phase == "landed"}, {2, 5})
+        self.assertIn((3, "takeoff"), phases)
+        self.assertAlmostEqual(e.pos[0, 2], REST_HEIGHT)
+        self.assertLess(np.linalg.norm(e.pos[0, :2] - [0, 48]), 1.2)
+        self.assertGreater(np.linalg.norm(np.diff(trace, axis=0), axis=1).sum(), 100)
 
-    def test_slope_and_vertical_segment_intersections(self):
-        s = Scene(
-            drones=[Aircraft(id="A", start=(0, -6, 1))],
-            obstacles=[Obstacle(id="wall", kind="box", x=0, y=4, z=0, w=12, d=1, h=3)],
-            waypoints=[(0, 6, 7)],
-            loop=False,
-        )
-        # The climb is already high enough at the wall.
-        self.assertEqual(len(Engine(s).plan), 2)
-        s.obstacles[0].y = -6
-        s.obstacles[0].z = 3
-        s.obstacles[0].h = 1
-        s.waypoints = [(0, -6, 7)]
-        e = Engine(s)
-        self.assertGreater(len(e.plan), 2)
-        for _ in range(15 * HZ):
-            if not e.advance():
-                break
-        self.assertIsNone(e.contact)
-        self.assertTrue(e.finished)
+        def at(y):
+            return min(trace, key=lambda p: abs(p[1] - y))
+
+        self.assertGreater(at(-27)[2], 3.2)
+        self.assertLess(at(-21)[2], 2.0)
+        self.assertLess(at(5)[0], -1.5)
+        self.assertGreater(at(11)[0], 1.5)
+        self.assertLess(at(21)[2], 2.2)
+        self.assertGreater(at(27)[2], 3.4)

@@ -222,7 +222,7 @@ class World:
         self.turned = np.any(angles % 90 != 0, axis=1)
         self.axes[~self.turned] = np.rint(self.axes[~self.turned])
         self.cylinder_axis = np.argmax(np.abs(self.axes[:, :, 2]), axis=1)
-        # The conservative world bounds also feed the formation planner.
+        # Bounds used to reject distant obstacles before precise collision tests.
         self.half = np.einsum("ijk,ik->ij", np.abs(self.axes), self.local_half)
         self.centers = np.array([(o.x, o.y, o.z) for o in self.objects], float).reshape(
             -1, 3

@@ -470,7 +470,7 @@ export function DroneEditor({
             set={(battery) => set({ ...d, battery })}
           />
         </div>
-        <p>修改后将重置仿真。第一架无人机作为编队领机。</p>
+        <p>修改后将重置仿真。多机控制需使用自定义 Python 算法。</p>
       </div>
       <footer>
         {src ? (

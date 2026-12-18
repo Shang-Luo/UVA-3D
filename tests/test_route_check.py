@@ -16,7 +16,7 @@ def wall(x, y, **kwargs):
     return Obstacle(id="WALL", kind="box", x=x, y=y, w=4, d=2, h=5, **kwargs)
 
 
-def mission(start, goals, obstacles, algorithm="formation"):
+def mission(start, goals, obstacles, algorithm="custom"):
     return Scene(
         terrain="grid",
         drones=[Aircraft(id="A", start=start)],
@@ -29,7 +29,15 @@ def mission(start, goals, obstacles, algorithm="formation"):
 
 class RouteTests(unittest.TestCase):
     def test_templates_and_no_points(self):
-        for name in ("grid", "canyon", "yard", "slalom", "beacon", "vertical"):
+        for name in (
+            "grid",
+            "canyon",
+            "yard",
+            "slalom",
+            "beacon",
+            "vertical",
+            "challenge",
+        ):
             s = demo(name)
             preview = check(s)
             self.assertTrue(preview["valid"], (name, preview))
@@ -56,7 +64,7 @@ class RouteTests(unittest.TestCase):
 
     def test_only_the_selected_pose_matters_even_in_a_loop(self):
         # A wall is on the incoming leg, the second point is inside it.
-        for mode in ("formation", "avoid", "beacon", "custom", "hover"):
+        for mode in ("beacon", "custom"):
             s = mission((0, -5, 3), [(0, 5, 3), (0, 0, 3)], [wall(0, 0)], mode)
             s.loop = True
             self.assertTrue(check(s)["valid"], mode)
@@ -107,6 +115,23 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(preview["centers"][1], [4, 5, 3])
         s.drones[1].start = (0.9, -5, 3)
         self.assertIn("重叠", check(s)["reason"])
+
+    def test_custom_landing_checks_every_drone_at_ground_level(self):
+        scene = mission(
+            (0, -6, 2.5),
+            [Waypoint(kind="land", position=(0, 0, 0), radius=0.3)],
+            [wall(4, 0)],
+        )
+        scene.drones.append(Aircraft(id="B", start=(4, -6, 4.5)))
+        self.assertFalse(check(scene)["valid"])
+        scene.waypoints[0].radius = 3
+        preview = check(scene)
+        self.assertTrue(preview["valid"])
+        a, b = preview["centers"]
+        self.assertAlmostEqual(b[0] - a[0], 4)
+        self.assertAlmostEqual(b[1], a[1])
+        scene.drones[1].start = (0, -6, 4.5)
+        self.assertIn("重叠", check(scene)["reason"])
 
     def test_landing_tests_the_rest_pose_inside_the_pad_not_the_descent(self):
         s = mission(

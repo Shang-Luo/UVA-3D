@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 DIMENSIONS = json.loads(Path(__file__).with_name("dimensions.json").read_text())
 AIRFRAME = DIMENSIONS["aircraft"]
 SIZES = DIMENSIONS["obstacles"]
-Terrain = Literal["canyon", "yard", "grid", "slalom", "beacon", "vertical"]
+Terrain = Literal["canyon", "yard", "grid", "slalom", "beacon", "vertical", "challenge"]
 HZ = 200
 RATES = dict(
     tof=20,
@@ -135,9 +135,9 @@ class Scene(Model):
     obstacles: list[Obstacle] = Field(max_length=100)
     waypoints: list[Position | Waypoint] = Field(max_length=60)
     vision: Sensor = Field(default_factory=lambda: Sensor(enabled=False, hz=30))
-    cruise: float = Field(default=2.5, ge=0.1, le=10)
+    cruise: float = Field(default=2, ge=0.1, le=10)
     loop: bool = True
-    algorithm: Literal["formation", "avoid", "hover", "custom", "beacon"] = "avoid"
+    algorithm: Literal["custom", "beacon"] = "beacon"
 
     @model_validator(mode="after")
     def distinct(self):
@@ -150,14 +150,13 @@ class Scene(Model):
             lidar = self.drones[0].sensors["lidar"]
             if not lidar.enabled or lidar.hz < 5:
                 raise ValueError("信标导航需要启用至少 5 Hz 的激光雷达")
-        elif any(isinstance(w, Waypoint) for w in self.waypoints):
-            raise ValueError("带类型和半径的航点需要单机信标导航")
         return self
 
 
-def demo(terrain="canyon", *, original=False, previous=False):
-    # The first two factory layouts are only used for matching old browser saves.
+def demo(terrain="canyon", *, original=False, previous=False, fleet=False):
+    # Older factory layouts are only requested to recognise unedited browser saves.
     legacy = original or previous
+    fleet = fleet or legacy
     poses = [
         (-0.25, -4.5, 4.8),
         (-5.1, -1.3, 5.2),
@@ -181,7 +180,9 @@ def demo(terrain="canyon", *, original=False, previous=False):
         Aircraft(
             id=f"UAV-{i + 1:02}", start=p, battery=b, yaw=atan2(1, 0.42 - 0.08 * p[0])
         )
-        for i, (p, b) in enumerate(zip(poses, [98, 96, 94, 97, 95, 93]))
+        for i, (p, b) in enumerate(
+            zip(poses if fleet else poses[:1], [98, 96, 94, 97, 95, 93])
+        )
     ]
     obstacles = []
 
@@ -234,22 +235,24 @@ def demo(terrain="canyon", *, original=False, previous=False):
 
     if terrain == "slalom":
         # A single goal, no scripted turns. Two gates open on opposite sides.
-        formation = [(0, -8, 2.5), (-1.8, -9.6, 2.5), (1.8, -9.6, 2.5)]
         add("box", -4, -3, 10, 1, 4)
         add("box", 4, 4.5, 10, 1, 4)
         for side in (-1, 1):
             add("box", 9.3 * side, 0, 0.6, 24, 4)
+        starts = [(0, -8, 2.5)]
+        if fleet:
+            starts.extend([(-1.8, -9.6, 2.5), (1.8, -9.6, 2.5)])
         return Scene(
             terrain=terrain,
             drones=[
                 Aircraft(id=f"UAV-{i:02}", start=p, yaw=pi / 2)
-                for i, p in enumerate(formation, 1)
+                for i, p in enumerate(starts, 1)
             ],
             obstacles=obstacles,
             waypoints=[(0, 10, 2.5)],
-            cruise=2.8,
+            cruise=2.8 if fleet else 2,
             loop=False,
-            algorithm="avoid",
+            algorithm="custom" if fleet else "beacon",
         )
 
     def container(x, y, level=0, crosswise=False):
@@ -258,6 +261,63 @@ def demo(terrain="canyon", *, original=False, previous=False):
         if crosswise:
             w, d = d, w
         add("container", x, y, w, d, h, level * h)
+
+    if terrain == "challenge":
+        # Six 16 m sectors. All beacons sit on the centre line, so neither the
+        # side to pass on nor the height of a gate is encoded in the mission.
+        def gate_posts(y, x, height):
+            for side in (-1, 1):
+                add("column", side * x, y, 1.2, 1.2, height)
+
+        # Enter between stacked shipping containers, then slalom.
+        for side in (-1, 1):
+            for level in (0, 1):
+                container(side * 5, -46, level)
+        add("box", -3.5, -43, 9, 0.8, 6)
+        add("box", 3.5, -37, 9, 0.8, 6)
+        # Climb over a sill, then pass below a lintel.
+        gate_posts(-27, 4.6, 5)
+        add("box", 0, -27, 8, 1, 3.2)
+        gate_posts(-21, 4.6, 6)
+        add("box", 0, -21, 8, 1, 4, z=2)
+        # A field of columns before the intermediate landing pad.
+        for x, y, diameter in [
+            (0, -12, 2.6),
+            (-2.5, -8, 2),
+            (2.5, -8, 2),
+            (0, -4, 2.4),
+        ]:
+            add("column", x, y, diameter, diameter, 6)
+        # Relaunch, thread two offset openings between stacks.
+        for side, y in [(1, 5), (-1, 11)]:
+            for level in (0, 1):
+                container(side * 1.9, y, level)
+                container(-side * 7.3, y, level)
+        # The second vertical gate reverses the order of the first.
+        gate_posts(21, 5, 6)
+        add("box", 0, 21, 9, 1, 3.8, z=2.2)
+        gate_posts(27, 5, 5)
+        add("box", 0, 27, 9, 1, 3.4)
+        # Finish with a narrow canyon and an overhead crossbar.
+        for side in (-1, 1):
+            add("rock", side * 5, 36, 5.4, 5.4, 7)
+            add("rock", side * 5, 44, 5.4, 5.4, 7)
+        add("column", 0, 39, 2.6, 2.6, 6)
+        add("box", 0, 44, 9, 1, 4, z=2.4)
+        return Scene(
+            terrain=terrain,
+            drones=[Aircraft(id="UAV-01", start=(0, -48, 2.5), yaw=pi / 2)],
+            obstacles=obstacles,
+            waypoints=[
+                Waypoint(kind="land", position=(0, y, 0), radius=1.2)
+                if y in (0, 48)
+                else Waypoint(kind="transit", position=(0, y, 2.5), radius=0.45)
+                for y in range(-32, 49, 16)
+            ],
+            cruise=2,
+            loop=False,
+            algorithm="beacon",
+        )
 
     if terrain == "canyon":
         for x, y, r, h in [
@@ -367,7 +427,8 @@ def demo(terrain="canyon", *, original=False, previous=False):
                         add("column", x + 12, y + 4, 2.4, 2.4, 8)
     return Scene(
         terrain=terrain,
-        algorithm="formation" if legacy else "avoid",
+        algorithm="custom" if fleet else "beacon",
+        cruise=2.5 if fleet else 2,
         drones=drones,
         obstacles=obstacles,
         waypoints=(

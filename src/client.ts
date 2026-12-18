@@ -1,4 +1,42 @@
-import { phases, type Scene, type Frame } from "./types";
+import { phases, waypoint, type Scene, type Frame } from "./types.ts";
+
+// Preserve edited legacy fleets. A Python file is never stored with a scene.
+export function restoreScene(
+  saved: Omit<Scene, "algorithm"> & { algorithm: string },
+): Scene {
+  if (!saved?.drones?.length) throw Error("无效的场景");
+  const { algorithm } = saved;
+  if (algorithm === "custom" || algorithm === "beacon")
+    return { ...saved, algorithm };
+  if (!["formation", "avoid", "hover"].includes(algorithm))
+    throw Error("未知算法");
+  const lidar = saved.drones[0].sensors.lidar;
+  const solo =
+    algorithm !== "hover" &&
+    saved.drones.length === 1 &&
+    lidar.enabled &&
+    lidar.hz >= 5;
+  return {
+    ...saved,
+    algorithm: solo ? "beacon" : "custom",
+    cruise: solo ? Math.min(2, saved.cruise) : saved.cruise,
+  };
+}
+
+// Keep the original xyz list for existing scripts, with the full beacon
+// configuration in a separate field for scripts that need landing radii.
+export function controlState(frame: Frame, cfg: Scene) {
+  const waypointDetails = cfg.waypoints.map(waypoint);
+  return {
+    ...frame,
+    dt: frame.controlTicks / frame.physicsHz,
+    waypoints: waypointDetails.map((w) => w.position),
+    waypointDetails,
+    obstacles: cfg.obstacles,
+    cruise: cfg.cruise,
+    loop: cfg.loop,
+  };
+}
 
 export class Simulation {
   ws?: WebSocket;
@@ -14,6 +52,7 @@ export class Simulation {
   onStatus = () => {};
   log = (s: string, kind = "info") => {};
   error = (s: string) => {};
+  requestScript = () => {};
   private interval = 0;
   private timer = 0;
   private prev = 0;
@@ -31,20 +70,24 @@ export class Simulation {
   async start() {
     const raw = localStorage.getItem("aero-scene");
     try {
-      let scene: Scene = raw
+      const saved = raw
         ? JSON.parse(raw)
         : await fetch("/api/demo/canyon").then((r) => r.json());
-      // Only upgrade a cached factory scene if the user has not edited it.
+      let scene = restoreScene(saved);
+      // Only upgrade factory presets when every field except the retired mode matches.
+      const v3 = localStorage.getItem("aero-layout-v3");
       if (
         raw &&
-        !localStorage.getItem("aero-layout-v3") &&
-        ["yard", "canyon", "grid"].includes(scene.terrain)
+        saved.algorithm === (v3 ? "avoid" : "formation") &&
+        ["yard", "canyon", "grid", "slalom"].includes(scene.terrain)
       ) {
         try {
           const endpoint = "/api/demo/" + scene.terrain;
-          const version = localStorage.getItem("aero-layout-v2")
-            ? "?layout=2"
-            : "?original=true";
+          const version = v3
+            ? "?layout=3"
+            : localStorage.getItem("aero-layout-v2")
+              ? "?layout=2"
+              : "?original=true";
           const original = await fetch(endpoint + version).then((r) =>
             r.json(),
           );
@@ -53,7 +96,7 @@ export class Simulation {
             if (updated.ok) scene = await updated.json();
           }
         } catch {
-          // A saved scene remains usable if template lookup fails.
+          // An edited or offline scene remains usable without template lookup.
         }
       }
       this.pending = scene;
@@ -112,15 +155,7 @@ export class Simulation {
         this.clearWorker();
         this.onScene(this.cfg);
         try {
-          localStorage.setItem(
-            "aero-scene",
-            JSON.stringify({
-              ...this.cfg,
-              algorithm:
-                this.cfg.algorithm === "custom" ? "hover" : this.cfg.algorithm,
-            }),
-          );
-          localStorage.setItem("aero-layout-v3", "1");
+          localStorage.setItem("aero-scene", JSON.stringify(this.cfg));
         } catch {}
       }
       if (f.contact && !this.frame?.contact) {
@@ -190,7 +225,7 @@ export class Simulation {
   private ask() {
     if (!this.file || !this.cfg) {
       this.pause();
-      this.error("请重新导入 Python 文件");
+      this.requestScript();
       return;
     }
     this.waiting = true;
@@ -205,15 +240,7 @@ export class Simulation {
         () => fail("step 运行超时，请检查算法。"),
         2500,
       );
-      const { waypoints, obstacles, cruise, loop } = this.cfg!;
-      this.py!.postMessage({
-        ...this.frame,
-        dt: this.frame!.controlTicks / this.frame!.physicsHz,
-        waypoints,
-        obstacles,
-        cruise,
-        loop,
-      });
+      this.py!.postMessage(controlState(this.frame!, this.cfg!));
     };
     if (this.py) {
       run();

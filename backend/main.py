@@ -19,8 +19,10 @@ app = FastAPI(title="AeroSwarm")
 
 
 @app.get("/api/demo/{name}")
-def get_demo(name: Terrain, original: bool = False, layout: Literal["2", "3"] = "3"):
-    return demo(name, original=original, previous=layout == "2")
+def get_demo(
+    name: Terrain, original: bool = False, layout: Literal["2", "3", "4"] = "4"
+):
+    return demo(name, original=original, previous=layout == "2", fleet=layout == "3")
 
 
 @app.post("/api/route/check")
@@ -29,8 +31,9 @@ def validate_route(request: RouteRequest):
 
 
 @app.get("/api/example")
-def example():
-    return FileResponse(ROOT / "examples" / "patrol.py", filename="patrol.py")
+def example(name: Literal["patrol", "waypoint"] = "patrol"):
+    filename = f"{name}.py"
+    return FileResponse(ROOT / "examples" / filename, filename=filename)
 
 
 @app.get("/api/download")

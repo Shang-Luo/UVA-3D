@@ -1034,7 +1034,7 @@ button.hud:hover,
   bottom: 106px;
   pointer-events: none;
 }
-.trial {
+.viewSwitch {
   position: absolute;
   left: 18px;
   top: 66px;
@@ -1042,34 +1042,27 @@ button.hud:hover,
   gap: 2px;
   padding: 4px;
 }
-.trial button {
+.viewSwitch button {
   padding: 7px 9px;
   border-radius: 6px;
   gap: 6px;
   font-size: 12px;
   color: #bec8d1;
 }
-.trial button[aria-pressed="true"] {
+.viewSwitch button[aria-pressed="true"] {
   background: #374450;
   color: white;
 }
-.trial i {
-  width: 15px;
-  border-top: 3px solid #00ffce;
-}
-.trial button + button i {
-  border-top: 2px dashed #ffb23b;
-}
-.viewport3d:has(.tags.distant) ~ .trial {
+.viewport3d:has(.tags.distant) ~ .viewSwitch {
   top: 110px;
 }
 @media (max-width: 760px) {
-  .trial {
+  .viewSwitch {
     top: 54px;
     left: 9px;
   }
 }
-.trial ~ .warning {
+.viewSwitch ~ .warning {
   top: auto;
   bottom: 102px;
   font-size: 12px;
@@ -1296,6 +1289,22 @@ input {
   padding: 14px;
   margin-bottom: 8px;
   font-size: 14px;
+}
+.apiHelp {
+  border-top: 1px solid var(--stroke);
+  font-size: 13px;
+}
+.apiHelp summary {
+  padding: 12px 0;
+  color: #79e5ca;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.apiHelp[open] {
+  padding-bottom: 10px;
+}
+.apiHelp p {
+  margin-top: 0;
 }
 .choice span {
   overflow: hidden;

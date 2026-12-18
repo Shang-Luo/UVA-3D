@@ -25,63 +25,60 @@ class BeaconTest(unittest.TestCase):
 
     def test_staggered_walls_landing_takeoff_final_stop(self):
         scene = demo("beacon")
-        with patch(
-            "backend.engine.plan_leg", side_effect=AssertionError("surveyed map used")
-        ):
-            e = Engine(scene)
-            phases = []
-            trace = []
-            landed = []
-            last_target = 0
-            for _ in range(45 * HZ):
-                if not e.advance():
-                    break
-                if not phases or e.nav.phase != phases[-1]:
-                    phases.append(e.nav.phase)
-                    if e.nav.phase == "landed":
-                        landed.append((e.tick, e.target))
+        e = Engine(scene)
+        phases = []
+        trace = []
+        landed = []
+        last_target = 0
+        for _ in range(45 * HZ):
+            if not e.advance():
+                break
+            if not phases or e.nav.phase != phases[-1]:
+                phases.append(e.nav.phase)
                 if e.nav.phase == "landed":
-                    self.assertAlmostEqual(e.pos[0, 2], REST_HEIGHT)
-                    np.testing.assert_allclose(e.vel, 0)
-                    self.assertLess(
-                        np.linalg.norm(e.broadcast(e.pos[0]).relative[:2]),
-                        scene.waypoints[e.target].radius,
+                    landed.append((e.tick, e.target))
+            if e.nav.phase == "landed":
+                self.assertAlmostEqual(e.pos[0, 2], REST_HEIGHT)
+                np.testing.assert_allclose(e.vel, 0)
+                self.assertLess(
+                    np.linalg.norm(e.broadcast(e.pos[0]).relative[:2]),
+                    scene.waypoints[e.target].radius,
+                )
+            if last_target != e.target:
+                if last_target == 0:
+                    self.assertLessEqual(
+                        np.linalg.norm(e.pos[0] - scene.waypoints[0].position),
+                        scene.waypoints[0].radius,
                     )
-                if last_target != e.target:
-                    if last_target == 0:
-                        self.assertLessEqual(
-                            np.linalg.norm(e.pos[0] - scene.waypoints[0].position),
-                            scene.waypoints[0].radius,
-                        )
-                    else:
-                        self.assertGreaterEqual(e.tick - landed[0][0], HZ)
-                    last_target = e.target
-                if e.nav.phase == "takeoff":
-                    self.assertLess(np.linalg.norm(e.pos[0, :2] - [-3, 6]), 0.05)
-                if e.tick % 20 == 0:
-                    np.testing.assert_allclose(
-                        e.nav.here, e.pos[0] - e.starts[0], atol=1e-8
-                    )
-                    trace.append(e.pos[0].copy())
-            self.assertIsNone(e.contact)
-            self.assertTrue(e.finished)
-            self.assertEqual([t for _, t in landed], [1, 2])
-            self.assertEqual(
-                phases,
-                [
-                    "navigate",
-                    "descending",
-                    "landed",
-                    "takeoff",
-                    "navigate",
-                    "descending",
-                    "landed",
-                ],
-            )
-            self.assertGreater(len(e.nav.points), 10000)
-            self.assertGreater(min(trace, key=lambda p: abs(p[1] + 4.5))[0], 1.6)
-            self.assertLess(min(trace, key=lambda p: abs(p[1] - 1))[0], -1.6)
-            self.assertFalse(e.advance())
+                else:
+                    self.assertGreaterEqual(e.tick - landed[0][0], HZ)
+                last_target = e.target
+            if e.nav.phase == "takeoff":
+                self.assertLess(np.linalg.norm(e.pos[0, :2] - [-3, 6]), 0.05)
+            if e.tick % 20 == 0:
+                np.testing.assert_allclose(
+                    e.nav.here, e.pos[0] - e.starts[0], atol=1e-8
+                )
+                trace.append(e.pos[0].copy())
+        self.assertIsNone(e.contact)
+        self.assertTrue(e.finished)
+        self.assertEqual([t for _, t in landed], [1, 2])
+        self.assertEqual(
+            phases,
+            [
+                "navigate",
+                "descending",
+                "landed",
+                "takeoff",
+                "navigate",
+                "descending",
+                "landed",
+            ],
+        )
+        self.assertGreater(len(e.nav.points), 10000)
+        self.assertGreater(min(trace, key=lambda p: abs(p[1] + 4.5))[0], 1.6)
+        self.assertLess(min(trace, key=lambda p: abs(p[1] - 1))[0], -1.6)
+        self.assertFalse(e.advance())
 
     def test_mirrored_openings_change_steering(self):
         scene = demo("beacon")
@@ -199,7 +196,15 @@ class BeaconTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 Scene.model_validate(other)
         with self.assertRaises(ValidationError):
-            Scene.model_validate({**scene, "drones": demo("grid").drones})
+            Scene.model_validate(
+                {
+                    **scene,
+                    "drones": [
+                        scene["drones"][0],
+                        {**scene["drones"][0], "id": "UAV-02"},
+                    ],
+                }
+            )
         scene["waypoints"] = [[0, -9.25, 2.5]]
         e = Engine(Scene.model_validate(scene))
         self.assertTrue(e.finished)
@@ -210,30 +215,27 @@ class BeaconTest(unittest.TestCase):
                 Scene.model_validate(other)
 
     def test_vertical_passage_replans_without_world_access(self):
-        with patch(
-            "backend.engine.plan_leg", side_effect=AssertionError("map supplied")
-        ):
-            scene = demo("vertical")
-            self.assertEqual(len(scene.waypoints), 1)
-            self.assertEqual(scene.drones[0].start[2], scene.waypoints[0].position[2])
-            e = Engine(scene)
-            self.assertGreater(max(z for _, _, z in e.snapshot()["plan"]), 3)
-            crossed = []
-            plans = []
-            for _ in range(16 * HZ):
-                if not e.advance():
-                    break
-                if e.tick % 20 == 0:
-                    crossed.append(e.pos[0].copy())
-                    plans.extend(e.plan)
-            self.assertIsNone(e.contact)
-            self.assertFalse(e.blocked)
-            self.assertTrue(e.finished)
-            self.assertGreater(min(crossed, key=lambda p: abs(p[1] + 2.5))[2], 3.32)
-            self.assertLess(min(crossed, key=lambda p: abs(p[1] - 2.5))[2], 1.68)
-            self.assertLess(min(z for _, _, z in plans), 1.68)
-            self.assertLess(max(abs(p[0]) for p in crossed), 1.0)
-            self.assertLessEqual(np.linalg.norm(e.broadcast(e.pos[0]).relative), 0.4)
+        scene = demo("vertical")
+        self.assertEqual(len(scene.waypoints), 1)
+        self.assertEqual(scene.drones[0].start[2], scene.waypoints[0].position[2])
+        e = Engine(scene)
+        self.assertGreater(max(z for _, _, z in e.snapshot()["plan"]), 3)
+        crossed = []
+        plans = []
+        for _ in range(16 * HZ):
+            if not e.advance():
+                break
+            if e.tick % 20 == 0:
+                crossed.append(e.pos[0].copy())
+                plans.extend(e.plan)
+        self.assertIsNone(e.contact)
+        self.assertFalse(e.blocked)
+        self.assertTrue(e.finished)
+        self.assertGreater(min(crossed, key=lambda p: abs(p[1] + 2.5))[2], 3.32)
+        self.assertLess(min(crossed, key=lambda p: abs(p[1] - 2.5))[2], 1.68)
+        self.assertLess(min(z for _, _, z in plans), 1.68)
+        self.assertLess(max(abs(p[0]) for p in crossed), 1.0)
+        self.assertLessEqual(np.linalg.norm(e.broadcast(e.pos[0]).relative), 0.4)
 
     def test_beacon_near_container_uses_reachable_part_of_sphere(self):
         s = demo("beacon")

@@ -7,6 +7,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 PATTERNS = (
     "README.md",
+    "docs/algorithm-api.md",
+    "docs/challenge.png",
     "docs/beacon.png",
     "docs/vertical.png",
     "docs/vertical-cloud.png",

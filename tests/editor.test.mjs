@@ -30,7 +30,7 @@ const scene = {
   waypoints: [[1, 2, 3]],
   cruise: 2,
   loop: false,
-  algorithm: "formation",
+  algorithm: "custom",
 };
 const world = ([x, y, z]) => new Vector3(x, z, -y);
 

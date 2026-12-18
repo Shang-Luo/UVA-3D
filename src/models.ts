@@ -698,6 +698,62 @@ export function desert() {
   base.add(dressing);
   return base;
 }
+// A painted metre scale and sector markings, independent of the editable
+// geometry. The transparent layer never participates in placement or sensing.
+function coursePaint() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 2304;
+  const ctx = canvas.getContext("2d")!;
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.scale(20, 20);
+  ctx.fillStyle = "#2239476b";
+  ctx.fillRect(-11, -51, 22, 102);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "bold 2.3px sans-serif";
+  for (const side of [-1, 1]) {
+    ctx.fillStyle = "#ffc059";
+    ctx.fillRect(side * 11 - 0.07, -51, 0.14, 102);
+    for (let y = -48; y <= 48; y += 2) {
+      const major = y % 16 === 0;
+      ctx.fillStyle = major ? "#ffc059" : "#dbe7eeaa";
+      ctx.fillRect(side * 10.8, y - 0.07, -side * (major ? 2.4 : 0.65), 0.14);
+    }
+    ctx.fillStyle = "#e2f0f7cc";
+    for (let n = 1; n <= 6; n++) {
+      const y = 56 - 16 * n;
+      ctx.fillText("0" + n, side * 13.2, y);
+      ctx.strokeStyle = "#e2f0f7aa";
+      ctx.lineWidth = 0.16;
+      for (const offset of [-2.4, -1.9]) {
+        ctx.beginPath();
+        ctx.moveTo(side * 13.2 - 0.9, y + offset);
+        ctx.lineTo(side * 13.2, y + offset - 0.5);
+        ctx.lineTo(side * 13.2 + 0.9, y + offset);
+        ctx.stroke();
+      }
+    }
+  }
+  const paint = new T.CanvasTexture(canvas);
+  paint.colorSpace = T.SRGBColorSpace;
+  paint.anisotropy = 8;
+  const mesh = new T.Mesh(
+    new T.PlaneGeometry(32, 115.2),
+    new T.MeshLambertMaterial({
+      map: paint,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    }),
+  );
+  mesh.receiveShadow = true;
+  mesh.raycast = () => {};
+  return mesh;
+}
+
 export function ground(terrain: Scene["terrain"], grid: boolean) {
   const canyon = terrain === "canyon";
   const canvas = document.createElement("canvas");
@@ -706,7 +762,10 @@ export function ground(terrain: Scene["terrain"], grid: boolean) {
     rng = random(121);
   ctx.fillStyle = canyon
     ? "#e9b883"
-    : terrain === "slalom" || terrain === "beacon" || terrain === "vertical"
+    : terrain === "slalom" ||
+        terrain === "beacon" ||
+        terrain === "vertical" ||
+        terrain === "challenge"
       ? "#526371"
       : "#89949a";
   ctx.fillRect(0, 0, 1024, 1024);
@@ -748,5 +807,6 @@ export function ground(terrain: Scene["terrain"], grid: boolean) {
     new T.MeshLambertMaterial({ color: canyon ? 0xaa7953 : 0x525f69 }),
   );
   m.add(apron);
+  if (terrain === "challenge") m.add(coursePaint());
   return m;
 }
