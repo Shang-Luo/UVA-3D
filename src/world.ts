@@ -8,6 +8,7 @@ import {
 } from "./placement";
 import { cuboid, placeObstacle } from "./container";
 import { DronePreview } from "./drone-preview";
+import { CeilingLayer } from "./ceiling";
 import { RotationRings } from "./rotation-rings";
 import { PointMap } from "./pointmap";
 import { CameraKeys } from "./navigation";
@@ -19,6 +20,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { aircraft, ground, desert, obstacle } from "./models";
 import {
   MAP_HALF,
+  defaultCeiling,
   type Kind,
   waypoint,
   airframe as spec,
@@ -149,6 +151,9 @@ export class World {
   private routePath?: T.Line;
   formationPreview = new DronePreview();
   rotationRings = new RotationRings();
+  private ceilingLayer = new CeilingLayer();
+  ceiling = defaultCeiling;
+  selectCeiling?: () => void;
   projectSelection?: () => void;
   axisDragging = false;
   route = new T.Group();
@@ -331,6 +336,7 @@ export class World {
     this.resize();
     this.scene.add(
       this.root,
+      this.ceilingLayer,
       this.marker,
       this.drop,
       this.route,
@@ -397,6 +403,15 @@ export class World {
         }
       }
       if (this.mode === "sim") return;
+      if (
+        this.mode === "map" &&
+        this.selectCeiling &&
+        this.ceilingLayer.visible &&
+        rc.intersectObject(this.ceilingLayer.surface, false).length
+      ) {
+        this.selectCeiling();
+        return;
+      }
       const p = rc.ray.intersectPlane(new T.Plane(UP, 0), new T.Vector3());
       if (!p || Math.max(Math.abs(p.x), Math.abs(p.z)) > MAP_HALF) {
         this.outside();
@@ -766,6 +781,22 @@ export class World {
     this.orbit.update();
     this.dirty = true;
   }
+  frameCeiling(height: number) {
+    // Reframe only on selection or commit. Moving the camera during a drag
+    // would change the relationship between pixels and metres.
+    const target = this.orbit.target;
+    const delta = height - target.y;
+    const distance = this.orbit.getDistance();
+    if (delta >= -0.25 * distance && delta <= 0.15 * distance) return;
+    const radius = Math.max(distance, height * 1.9);
+    const offset = this.camera.position.clone().sub(target).setLength(radius);
+    target.y = Math.max(height / 2, height - 0.09 * radius);
+    this.camera.position.copy(target).add(offset);
+    this.view = "orbit";
+    this.cameraMode("orbit");
+    this.orbit.update();
+    this.dirty = true;
+  }
   changeView(view: View) {
     this.view = view;
     const target = this.orbit.target;
@@ -820,6 +851,7 @@ export class World {
     this.pointMap.reset(cfg.drones[0].start);
     if (changeTerrain || cfg.algorithm !== "beacon") this.mapView = false;
     this.cfg = cfg;
+    this.ceiling = cfg.ceiling ?? defaultCeiling;
     if (changeTerrain) {
       this.layers.paths = cfg.algorithm === "beacon";
       this.changeView("orbit");
@@ -1155,6 +1187,13 @@ export class World {
       shadow.updateProjectionMatrix();
     }
     const mapping = this.mapView && !!this.frame?.beacon && this.mode === "sim";
+    this.ceilingLayer.update(
+      this.ceiling,
+      center,
+      distance,
+      this.mode === "map",
+      mapping,
+    );
     this.beaconRing.visible = this.pointMap.mesh.visible = mapping;
     this.route.visible =
       !mapping && (this.mode === "route" || this.layers.paths);

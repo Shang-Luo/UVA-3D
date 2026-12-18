@@ -116,7 +116,9 @@ def check_route(req: RouteRequest):
         if landing:
             centers[:, 2] = REST_HEIGHT
         overlap = np.flatnonzero(horizontal_overlap if landing else flight_overlap)
-        if overlap.size:
+        if position[2] > scene.ceiling.limit:
+            reason = f"航点超过禁飞高度 {scene.ceiling.height:g} m"
+        elif overlap.size:
             k = overlap[0]
             reason = f"{world.ids[a[k]]} 与 {world.ids[b[k]]} 的占用范围重叠"
         elif landing:

@@ -45,7 +45,7 @@ type Edit = {
   label: string;
   obstacles?: Patch<Scene["obstacles"][number]>;
   waypoints?: Patch<Scene["waypoints"][number]>;
-  options: Partial<Pick<Scene, "cruise" | "loop" | "algorithm">>;
+  options: Partial<Pick<Scene, "cruise" | "loop" | "algorithm" | "ceiling">>;
 };
 export class EditHistory {
   private entries: Edit[] = [];
@@ -80,6 +80,11 @@ export class EditHistory {
     if (before.cruise !== after.cruise) options.cruise = before.cruise;
     if (before.algorithm !== after.algorithm)
       options.algorithm = before.algorithm;
+    if (
+      before.ceiling?.enabled !== after.ceiling?.enabled ||
+      before.ceiling?.height !== after.ceiling?.height
+    )
+      options.ceiling = before.ceiling;
     if (!obstacles && !waypoints && !Object.keys(options).length) return;
     this.entries.push({ label, obstacles, waypoints, options });
     this.trim();

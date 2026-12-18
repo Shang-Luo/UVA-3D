@@ -7,6 +7,7 @@ import {
   Box,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Code2,
   Compass,
@@ -62,6 +63,7 @@ import { TransformTools, ToolWheel, type ToolMode } from "./WaypointTools";
 import { World, portrait } from "./world";
 import {
   MAP_HALF,
+  defaultCeiling,
   waypoint,
   phases,
   type V,
@@ -94,6 +96,7 @@ import {
   Algorithms,
   MapList,
   MapDetails,
+  CeilingDetails,
   RouteList,
   RouteDetails,
 } from "./editors";
@@ -355,6 +358,15 @@ function RateSettings({
   );
 }
 
+function readPanels() {
+  try {
+    const saved = localStorage.getItem("aero-folded-panels") ?? "";
+    return { left: saved.includes("left"), right: saved.includes("right") };
+  } catch {
+    return { left: false, right: false };
+  }
+}
+
 function App() {
   const [client] = useState(() => new Simulation());
   const host = useRef<HTMLDivElement>(null),
@@ -379,7 +391,21 @@ function App() {
   const [modelSnap, setModelSnap] = useState(false);
   const [sizeSnap, setSizeSnap] = useState(false);
   const [angleSnap, setAngleSnap] = useState(false);
+  const [heightSnap, setHeightSnap] = useState(false);
+  const [ceilingSelected, setCeilingSelected] = useState(false);
+  const [folded, setFolded] = useState(readPanels);
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "aero-folded-panels",
+        [folded.left ? "left" : "", folded.right ? "right" : ""].join(" "),
+      );
+    } catch {
+      /* Keep the in-memory preference. */
+    }
+  }, [folded]);
   const mapScene = mapDraft ?? cfg;
+  const ceiling = mapScene?.ceiling ?? defaultCeiling;
   const item = mode === "map" ? mapScene?.obstacles[index] : undefined;
   const toolMode =
     mode === "route" && routeScene?.waypoints[index]
@@ -388,6 +414,7 @@ function App() {
         ? transform
         : null;
   function selectObstacles(indices: number[]) {
+    setCeilingSelected(false);
     setMapDraft(undefined);
     chooseTransform("translate");
     pick(null);
@@ -427,6 +454,24 @@ function App() {
     [view, setView] = useState<Cam>("orbit");
   const placing = mode === "map" && tool !== null;
   const editingObjects = mode === "map" && (placing || selection.length > 0);
+  const showCeilingTool = mode === "map" && ceiling.enabled && !editingObjects;
+  const editingHeight = showCeilingTool && ceilingSelected;
+  const gizmo = showCeilingTool ? "ceiling" : toolMode;
+  const toggleHeightSnap = () => setHeightSnap((v) => !v);
+  function selectCeiling() {
+    selectObstacles([]);
+    setMulti(false);
+    setCeilingSelected(true);
+  }
+  function updateCeiling(enabled: boolean, height: number) {
+    const base = client.latestScene;
+    if (!base) return;
+    const old = base.ceiling ?? defaultCeiling;
+    if (enabled === old.enabled && height === old.height) return;
+    const next = { ...base, ceiling: { enabled, height } };
+    setMapDraft(next);
+    applyEdit(next, enabled ? "禁飞高度 " + height + " m" : "关闭禁飞高度");
+  }
   const [menu, setMenu] = useState(""),
     [modal, open] = useState(""),
     [sensor, inspect] = useState("");
@@ -481,12 +526,13 @@ function App() {
       client.pause();
       setIndex(-1);
       chooseTransform("translate");
-      panel("left");
+      panel(window.matchMedia("(max-width: 1010px)").matches ? "left" : "");
     } else panel("");
     if (mode !== m) {
       w?.cancelObjectDrag?.();
       setRouteDraft(undefined);
       setMapDraft(undefined);
+      setCeilingSelected(false);
       setSelection([]);
       setMulti(false);
     }
@@ -730,6 +776,17 @@ function App() {
       w.previewCuboid(index, item, transform !== "translate");
   }, [w, item, index, transform, cfg, mode, selection, multi]);
   useEffect(() => {
+    if (!w) return;
+    w.ceiling = ceiling;
+    w.selectCeiling =
+      showCeilingTool && !editingHeight ? selectCeiling : undefined;
+    w.dirty = true;
+  }, [w, ceiling, showCeilingTool, editingHeight]);
+  useEffect(() => {
+    if (editingHeight && cfg?.ceiling?.enabled)
+      w?.frameCeiling(cfg.ceiling.height);
+  }, [w, editingHeight, cfg?.ceiling]);
+  useEffect(() => {
     if (w && cfg) {
       w.dragSnap = { grid: snap, models: modelSnap };
       w.setPlacement(mode === "map" ? tool : null, groundSnap, modelSnap);
@@ -930,9 +987,13 @@ function App() {
           </button>
         </div>
       </header>
-      <div className="layout">
+      <div
+        className="layout"
+        data-fold-left={folded.left}
+        data-fold-right={folded.right}
+      >
         {side && <div className="backdrop" onClick={() => panel("")} />}
-        <aside className="left" ref={left}>
+        <aside className="left" id="left-panel" ref={left}>
           {loaded && mode === "sim" && (
             <>
               <section className="fleet">
@@ -1088,6 +1149,15 @@ function App() {
           {loaded && mode === "map" && (
             <MapList
               cfg={cfg}
+              ceiling={ceiling}
+              selectedCeiling={editingHeight}
+              selectCeiling={selectCeiling}
+              toggleCeiling={() => {
+                if (!ceiling.enabled) selectCeiling();
+                else setCeilingSelected(false);
+                updateCeiling(!ceiling.enabled, ceiling.height);
+              }}
+              ceilingIssue={frame.blockedReason}
               selection={selection}
               multi={multi}
               toggleMulti={() => setMulti(!multi)}
@@ -1127,28 +1197,60 @@ function App() {
             <div className="loading">{error || "正在初始化三维仿真…"}</div>
           ) : (
             <>
-              {toolMode && (
+              {(["left", "right"] as const).map((edge) => {
+                const isLeft = edge === "left";
+                const label =
+                  (folded[edge] ? "展开" : "收起") +
+                  (isLeft ? "左侧栏" : "右侧栏");
+                const Arrow =
+                  isLeft !== folded[edge] ? ChevronLeft : ChevronRight;
+                return (
+                  <button
+                    key={edge}
+                    className={"panelTab tab-" + edge}
+                    title={label}
+                    aria-label={label}
+                    aria-expanded={!folded[edge]}
+                    aria-controls={edge + "-panel"}
+                    onClick={() =>
+                      setFolded((old) => ({ ...old, [edge]: !old[edge] }))
+                    }
+                  >
+                    <Arrow />
+                  </button>
+                );
+              })}
+              {gizmo && (
                 <TransformTools
-                  key={toolMode + index}
-                  mode={toolMode}
+                  key={gizmo + index}
+                  mode={gizmo}
+                  selectCeiling={
+                    showCeilingTool && !editingHeight
+                      ? selectCeiling
+                      : undefined
+                  }
                   world={w}
                   index={index}
                   scene={mode === "map" ? mapScene! : routeScene!}
                   snap={
-                    toolMode === "rotate"
-                      ? angleSnap
-                      : toolMode === "resize"
-                        ? sizeSnap
-                        : snap
+                    editingHeight
+                      ? heightSnap
+                      : toolMode === "rotate"
+                        ? angleSnap
+                        : toolMode === "resize"
+                          ? sizeSnap
+                          : snap
                   }
                   preview={mode === "map" ? setMapDraft : routeChecks.restore}
                   movePoint={routeChecks.drag}
                   save={(s) =>
                     applyEdit(
                       s,
-                      mode === "map"
-                        ? "已更新障碍物 " + item?.id
-                        : "已移动航点 " + (index + 1),
+                      editingHeight
+                        ? "禁飞高度 " + s.ceiling!.height + " m"
+                        : mode === "map"
+                          ? "已更新障碍物 " + item?.id
+                          : "已移动航点 " + (index + 1),
                     )
                   }
                 />
@@ -1261,17 +1363,19 @@ function App() {
               {mode !== "sim" && (
                 <div className="editHint hud">
                   {mode === "map"
-                    ? toolMode === "rotate"
-                      ? "拖动圆环旋转" + kinds[item!.kind]
-                      : toolMode === "resize"
-                        ? "选顶点拖动小箭头 · 对角点固定"
-                        : toolMode === "translate"
-                          ? "拖动箭头或模型平移" + kinds[item!.kind]
-                          : tool
-                            ? "单击确认放置" + kinds[tool]
-                            : selection.length
-                              ? "已选 " + selection.length + " 个 · WASD 旋转"
-                              : "选择障碍物进行编辑"
+                    ? editingHeight
+                      ? "拖动 Z 箭头调整禁飞高度"
+                      : toolMode === "rotate"
+                        ? "拖动圆环旋转" + kinds[item!.kind]
+                        : toolMode === "resize"
+                          ? "选顶点拖动小箭头 · 对角点固定"
+                          : toolMode === "translate"
+                            ? "拖动箭头或模型平移" + kinds[item!.kind]
+                            : tool
+                              ? "单击确认放置" + kinds[tool]
+                              : selection.length
+                                ? "已选 " + selection.length + " 个 · WASD 旋转"
+                                : "选择障碍物进行编辑"
                     : routeScene?.waypoints[index]
                       ? "拖动箭头调整，点地面取消选中"
                       : "点击地面添加航点"}
@@ -1302,7 +1406,8 @@ function App() {
               )}
               {frame.blocked && mode === "sim" && (
                 <div className="warning">
-                  <AlertTriangle /> 无安全通路，请调整障碍物或航点
+                  <AlertTriangle />{" "}
+                  {frame.blockedReason ?? "无安全通路，请调整障碍物或航点"}
                 </div>
               )}
               {frame.contact && mode === "sim" && (
@@ -1361,26 +1466,33 @@ function App() {
             </>
           )}
         </main>
-        {loaded && !menu && wheelOpen && (toolMode || editingObjects) && (
-          <ToolWheel
-            mode={toolMode ?? (placing ? "place" : "object")}
-            canResize={item?.kind === "box"}
-            sizeSnap={sizeSnap}
-            toggleSize={() => setSizeSnap((v) => !v)}
-            objectSnap={modelSnap}
-            toggleObject={() => setModelSnap((v) => !v)}
-            choose={chooseTransform}
-            snap={placing ? groundSnap : snap}
-            angleSnap={placing ? modelSnap : angleSnap}
-            toggle={() =>
-              placing ? setGroundSnap((v) => !v) : setSnap((v) => !v)
-            }
-            toggleAngle={() =>
-              placing ? setModelSnap((v) => !v) : setAngleSnap((v) => !v)
-            }
-          />
-        )}
-        <aside className="right">
+        {loaded &&
+          !menu &&
+          wheelOpen &&
+          (toolMode || editingObjects || editingHeight) && (
+            <ToolWheel
+              mode={gizmo ?? (placing ? "place" : "object")}
+              canResize={item?.kind === "box"}
+              sizeSnap={sizeSnap}
+              toggleSize={() => setSizeSnap((v) => !v)}
+              objectSnap={modelSnap}
+              toggleObject={() => setModelSnap((v) => !v)}
+              choose={chooseTransform}
+              snap={editingHeight ? heightSnap : placing ? groundSnap : snap}
+              angleSnap={placing ? modelSnap : angleSnap}
+              toggle={() =>
+                editingHeight
+                  ? toggleHeightSnap()
+                  : placing
+                    ? setGroundSnap((v) => !v)
+                    : setSnap((v) => !v)
+              }
+              toggleAngle={() =>
+                placing ? setModelSnap((v) => !v) : setAngleSnap((v) => !v)
+              }
+            />
+          )}
+        <aside className="right" id="right-panel">
           {loaded && mode === "sim" && (
             <>
               <section className="profile">
@@ -1454,7 +1566,15 @@ function App() {
               </section>
             </>
           )}
-          {loaded && mode === "map" && (
+          {loaded && editingHeight && (
+            <CeilingDetails
+              height={ceiling.height}
+              set={(height) => updateCeiling(true, height)}
+              snap={heightSnap}
+              toggle={toggleHeightSnap}
+            />
+          )}
+          {loaded && mode === "map" && !editingHeight && (
             <MapDetails
               key={item?.id}
               item={item}
@@ -1715,8 +1835,8 @@ function App() {
                   }}
                 />
                 <p>
-                  Ctrl + Z 撤销最近的障碍物或航点编辑，当前可撤销 {history.size}{" "}
-                  步。刷新、切换场景或算法时清空历史。
+                  Ctrl + Z 撤销最近的障碍物、航点或禁飞高度编辑，当前可撤销{" "}
+                  {history.size} 步。刷新、切换场景或算法时清空历史。
                 </p>
                 <h4>视角操作</h4>
                 <p>

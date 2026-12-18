@@ -95,6 +95,7 @@ export class Simulation {
           const original = await fetch(endpoint + version).then((r) =>
             r.json(),
           );
+          if (!scene.ceiling) delete original.ceiling;
           if (JSON.stringify(scene) === JSON.stringify(original)) {
             const updated = await fetch(endpoint);
             if (updated.ok) scene = await updated.json();
@@ -168,7 +169,7 @@ export class Simulation {
       }
       if (f.blocked && !this.frame?.blocked) {
         this.pause();
-        this.log("没有安全通路，请调整障碍物或航点", "warn");
+        this.log(f.blockedReason ?? "没有安全通路，请调整障碍物或航点", "warn");
       }
       if (f.beacon && f.beacon.phase !== this.frame?.beacon?.phase) {
         this.log(

@@ -23,8 +23,10 @@ class Signal:
 
 
 class Navigator:
-    def __init__(self, cruise, rest_height):
+    def __init__(self, cruise, rest_height, max_climb=math.inf):
         self.speed = min(cruise, 2.0)
+        # Platform-supplied vertical travel budget in the launch frame.
+        self.max_climb = max_climb
         self.rest = rest_height
         self.here = np.zeros(3)
         self.velocity = np.zeros(3)
@@ -51,7 +53,9 @@ class Navigator:
                 self.ground = self.floor
                 self.grid = VoxelMap()
                 self.grid.mark(self.points.values(), self.ground)
-            self.destination[2] = max(self.here[2], self.floor + 2.5)
+            self.destination[2] = min(
+                self.max_climb, max(self.here[2], self.floor + 2.5)
+            )
         if self.phase == "landed":
             self.phase = "takeoff"
             self.lift = min(self.floor + 2.5, self.destination[2])
@@ -114,7 +118,7 @@ class Navigator:
         best = None
         for x, y in self.targets(radius):
             for z in self.grid.nearest_heights(x, y, gz, bottom, top):
-                p = (x * CELL, y * CELL, z * CELL)
+                p = (x * CELL, y * CELL, min(z * CELL, self.max_climb))
                 d = math.dist(p, self.goal)
                 if d < radius - 0.01:
                     candidate = (d, math.dist(p, self.here), p)
@@ -143,7 +147,7 @@ class Navigator:
         self.destination[:2] = (
             self.goal[:2] if (a, b) == (gx, gy) else (a * CELL, b * CELL)
         )
-        self.destination[2] = c * CELL
+        self.destination[2] = min(self.max_climb, c * CELL)
         self.route = []
         return True
 
@@ -153,6 +157,12 @@ class Navigator:
             low <= c <= high and (x - a) ** 2 + (y - b) ** 2 <= 0.68**2
             for a, b, c in self.points.values()
         )
+
+    def route_position(self, node):
+        # The highest voxel can straddle a non-grid-aligned flight ceiling.
+        p = np.multiply(node, CELL)
+        p[2] = min(p[2], self.max_climb)
+        return p
 
     def fly(self, signal, now):
         self.velocity = np.zeros(3)
@@ -187,6 +197,9 @@ class Navigator:
         if self.ground is not None:
             bottom = min(start[2], goal[2], math.ceil((self.ground + 0.55) / CELL))
             top = max(start[2], goal[2], math.floor((self.ground + 60.0001) / CELL))
+        if math.isfinite(self.max_climb):
+            top = min(top, round(self.max_climb / CELL))
+            bottom = min(bottom, top)
         if signal.kind == "land":
             if not self.landing_target(signal):
                 self.phase = "blocked"
@@ -216,7 +229,7 @@ class Navigator:
             self.route = []
             return False
         if len(self.route) > 1:
-            error = np.multiply(self.route[0], CELL) - self.here
+            error = self.route_position(self.route[0]) - self.here
         self.velocity = error * min(1.55, self.speed / max(1e-6, np.linalg.norm(error)))
         return False
 

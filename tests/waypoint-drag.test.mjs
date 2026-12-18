@@ -2,9 +2,53 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PerspectiveCamera, Vector3 } from "three";
 import { slots, projectAxes, dragPosition } from "../src/waypoint-drag.ts";
+import { projectCeiling, CeilingLayer } from "../src/ceiling.ts";
 
 const point = { kind: "transit", radius: 0.4, position: [1.2, -2.5, 3.25] };
+test("height control stays draggable above the camera and in a vertical view", () => {
+  const camera = new PerspectiveCamera(48, 1.5, 0.1, 2000);
+  const target = new Vector3(0, 2, 0);
+  for (const eye of [
+    [0, 9.6, 16.3],
+    [0, 33, 0.01],
+    [0, 14, 2],
+  ]) {
+    camera.position.set(...eye);
+    camera.lookAt(target);
+    camera.updateMatrixWorld();
+    for (const height of [0.4, 6, 8, 60]) {
+      const result = projectCeiling(camera, target, height, 1200, 800);
+      assert.ok(result.y >= 245 && result.y <= 682);
+      assert.ok(Math.sin(result.handles[2].angle) < -0.85);
+      assert.ok(result.handles[2].scale > 0);
+    }
+  }
+});
+
+test("height overlay follows the scene, never enters the point-cloud view", () => {
+  const layer = new CeilingLayer();
+  const limit = { enabled: true, height: 7.5 };
+  const target = new Vector3(0, 0, 0);
+  layer.update(limit, target, 16, true, false);
+  assert.equal(layer.position.y, 7.5);
+  assert.ok(layer.visible && !layer.surface.material.depthWrite);
+  layer.update(limit, target, 400, false, true);
+  assert.equal(layer.visible, false);
+  layer.update({ ...limit, enabled: false }, target, 25, true, false);
+  assert.equal(layer.visible, false);
+});
 const handle = { angle: 0, scale: 10, depthRate: 0, segment: "full" };
+test("ceiling uses legal Z heights and an independent two-metre snap", () => {
+  const ceiling = { kind: "ceiling", position: [0, 0, 5.4] };
+  const z = (delta, snap) =>
+    dragPosition(ceiling, 2, handle, delta, 0, snap)[2];
+  assert.equal(z(18, true), 8);
+  assert.equal(z(18, false), 7.2);
+  assert.equal(z(-51, true), 5.4);
+  assert.equal(z(-56, false), 0.4);
+  assert.equal(z(600, false), 60);
+  assert.equal(z(600, true), 5.4);
+});
 function project(position, eye) {
   const camera = new PerspectiveCamera(48, 1.5, 0.1, 2000);
   camera.position.set(...eye);

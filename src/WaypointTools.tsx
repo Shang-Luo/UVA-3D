@@ -14,6 +14,7 @@ import {
   RotateCw,
   Scaling,
   Ruler,
+  ArrowUpFromLine,
 } from "lucide-react";
 import {
   AXES,
@@ -40,10 +41,11 @@ import {
   resizeCorner,
 } from "./placement";
 import { waypoint, kinds, type Scene, type V } from "./types";
+import { projectCeiling } from "./ceiling";
 import type { World } from "./world";
 
 export type ToolMode = "translate" | "rotate" | "resize";
-type Mode = ToolMode | "waypoint";
+type Mode = ToolMode | "waypoint" | "ceiling";
 type Drag = {
   pointer: number;
   axis: number;
@@ -57,6 +59,11 @@ type Drag = {
 };
 function target(scene: Scene, mode: Mode, index: number) {
   if (mode === "waypoint") return waypoint(scene.waypoints[index]);
+  if (mode === "ceiling")
+    return {
+      kind: "ceiling" as const,
+      position: [0, 0, scene.ceiling!.height] as V,
+    };
   const o = scene.obstacles[index];
   return { kind: "container" as const, position: [o.x, o.y, o.z] as V };
 }
@@ -70,6 +77,7 @@ export function TransformTools({
   preview,
   movePoint,
   save,
+  selectCeiling,
 }: {
   world: World;
   index: number;
@@ -85,6 +93,7 @@ export function TransformTools({
     finish: boolean,
   ) => void;
   save: (s: Scene) => void;
+  selectCeiling?: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -107,7 +116,10 @@ export function TransformTools({
       world.dirty = true;
     };
   }, [world, object, rotating, active, hover]);
-  const waypointPosition = mode === "waypoint" ? point.position : undefined;
+  const ceiling = mode === "ceiling";
+  const showAxes = !ceiling || !selectCeiling;
+  const waypointPosition =
+    mode === "waypoint" || ceiling ? point.position : undefined;
 
   useLayoutEffect(() => {
     const el = root.current!;
@@ -117,7 +129,9 @@ export function TransformTools({
       vertices?.[corner] ?? waypointPosition ?? containerPose(object).center;
     const project = () => {
       const { clientWidth: w, clientHeight: h } = world.host;
-      const projected = projectAxes(world.camera, origin, w, h, directions);
+      const projected = ceiling
+        ? projectCeiling(world.camera, world.orbit.target, origin[2], w, h)
+        : projectAxes(world.camera, origin, w, h, directions);
       el.hidden = !projected;
       if (!projected) return;
       el.style.transform =
@@ -154,11 +168,13 @@ export function TransformTools({
         });
       } else {
         handles.current = projected.handles;
-        projected.handles.forEach(({ angle, segment }, i) => {
-          const button = el.children[i] as HTMLButtonElement;
-          button.dataset.segment = segment;
-          button.style.setProperty("--axis-angle", angle + "rad");
-        });
+        el.querySelectorAll<HTMLButtonElement>(".axisHandle").forEach(
+          (button, i) => {
+            const { angle, segment } = projected.handles[ceiling ? 2 : i];
+            button.dataset.segment = segment;
+            button.style.setProperty("--axis-angle", angle + "rad");
+          },
+        );
       }
     };
     world.projectSelection = project;
@@ -166,7 +182,16 @@ export function TransformTools({
     return () => {
       world.projectSelection = undefined;
     };
-  }, [world, object, waypointPosition, rotating, resizing, corner]);
+  }, [
+    world,
+    object,
+    waypointPosition,
+    rotating,
+    resizing,
+    corner,
+    ceiling,
+    showAxes,
+  ]);
 
   function release() {
     drag.current = null;
@@ -278,7 +303,12 @@ export function TransformTools({
         d.snap,
       );
       if (position[axis] !== orig.position[axis]) {
-        if (mode === "waypoint") {
+        if (ceiling) {
+          next = {
+            ...initial,
+            ceiling: { enabled: true, height: position[2] },
+          };
+        } else if (mode === "waypoint") {
           const waypoints = initial.waypoints.slice();
           const old = waypoints[index];
           waypoints[index] = Array.isArray(old)
@@ -345,6 +375,7 @@ export function TransformTools({
         </svg>
       ) : (
         AXES.map((name, i) => {
+          if (!showAxes || (ceiling && i !== 2)) return null;
           const locked = i === 2 && point.kind === "land";
           return (
             <button
@@ -354,14 +385,16 @@ export function TransformTools({
               data-axis={name}
               data-dragging={active === i}
               aria-label={
-                locked
-                  ? "降落点 Z 轴已锁定"
-                  : resizing
-                    ? "沿局部 " + name + " 轴调整尺寸"
-                    : "沿 " +
-                      name +
-                      " 轴移动" +
-                      (mode === "waypoint" ? "航点" : kinds[object.kind])
+                ceiling
+                  ? "沿 Z 轴调整禁飞高度"
+                  : locked
+                    ? "降落点 Z 轴已锁定"
+                    : resizing
+                      ? "沿局部 " + name + " 轴调整尺寸"
+                      : "沿 " +
+                        name +
+                        " 轴移动" +
+                        (mode === "waypoint" ? "航点" : kinds[object.kind])
               }
               {...events(i)}
             >
@@ -380,6 +413,18 @@ export function TransformTools({
           );
         })
       )}
+      {ceiling &&
+        (selectCeiling ? (
+          <button
+            className="ceilingTag"
+            title="旋转 · 调整禁飞高度"
+            onClick={selectCeiling}
+          >
+            <RotateCw /> {point.position[2]} m
+          </button>
+        ) : (
+          <span className="ceilingTag">{point.position[2].toFixed(2)} m</span>
+        ))}
       {resizing &&
         Array.from({ length: 8 }, (_, i) => (
           <button
@@ -407,7 +452,7 @@ export function TransformTools({
             {i === (corner ^ 7) && <LockKeyhole />}
           </button>
         ))}
-      {active !== -1 && (
+      {active !== -1 && !ceiling && (
         <output>
           {rotating
             ? planes[active] +
@@ -477,6 +522,7 @@ function WheelButton({
       >
         <Icon />
         {Icon === RotateCw && <small className="degreeMark">10°</small>}
+        {Icon === ArrowUpFromLine && <small className="degreeMark">2m</small>}
         <span role="tooltip" hidden={!visible}>
           {hint}
         </span>
@@ -510,6 +556,19 @@ export function ToolWheel({
   toggle: () => void;
   toggleAngle: () => void;
 }) {
+  if (mode === "ceiling")
+    return (
+      <div className="waypointWheel" role="group" aria-label="禁飞高度工具">
+        <WheelButton
+          degrees={slots[0]}
+          label="高度吸附（2 米）"
+          pressed={snap}
+          click={toggle}
+          Icon={ArrowUpFromLine}
+          hint={(snap ? "关闭" : "开启") + "高度吸附（2 米）"}
+        />
+      </div>
+    );
   if (mode === "place")
     return (
       <div className="waypointWheel" role="group" aria-label="放置工具">

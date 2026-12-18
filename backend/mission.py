@@ -27,9 +27,10 @@ def next_target(index, count, loop):
 class Mission:
     """One receiver's progress. Horizontal navigation belongs to the script."""
 
-    def __init__(self, waypoints, loop):
+    def __init__(self, waypoints, loop, ceiling=math.inf):
         self.waypoints = waypoints
         self.loop = loop
+        self.ceiling = ceiling
         self.target = 0
         self.phase = "navigate"
         self.done = False
@@ -59,7 +60,7 @@ class Mission:
         if self.phase == "landed":
             self.phase = "takeoff"
             following = self.signal(position)
-            rise = 2.5 - REST_HEIGHT
+            rise = min(2.5, self.ceiling) - REST_HEIGHT
             if following.kind == "transit":
                 rise = min(rise, following.relative[2])
             # The new beacon's vertical component decreases as we climb.

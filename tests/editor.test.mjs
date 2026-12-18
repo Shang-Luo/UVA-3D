@@ -34,6 +34,24 @@ const scene = {
 };
 const world = ([x, y, z]) => new Vector3(x, z, -y);
 
+test("undo restores ceiling toggles and heights without replacing other edits", () => {
+  const history = new EditHistory();
+  const enabled = { ...scene, ceiling: { enabled: true, height: 6 } };
+  const raised = { ...scene, ceiling: { enabled: true, height: 8 } };
+  const disabled = { ...scene, ceiling: { enabled: false, height: 8 } };
+  history.record(scene, enabled, "enable");
+  history.record(enabled, raised, "drag");
+  history.record(raised, disabled, "disable");
+  history.record(disabled, structuredClone(disabled), "no change");
+  assert.equal(history.size, 3);
+  const restored = history.undo({ ...disabled, cruise: 1 });
+  assert.equal(restored.scene.cruise, 1);
+  assert.deepEqual(restored.scene.ceiling, raised.ceiling);
+  const lower = history.undo(restored.scene);
+  assert.deepEqual(lower.scene.ceiling, enabled.ceiling);
+  assert.equal(history.undo(lower.scene).scene.ceiling, undefined);
+});
+
 test("each vertex resizes a rotated box along its local edge while keeping its opposite fixed", () => {
   for (const rotation of [
     [0, 0, 0],

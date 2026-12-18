@@ -1,7 +1,7 @@
 """Scene definition. World coordinates are east, north, up in metres."""
 
 import json
-from math import atan2, pi
+from math import atan2, inf, pi
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -129,6 +129,15 @@ class Waypoint(Model):
         return self
 
 
+class FlightCeiling(Model):
+    enabled: bool = False
+    height: Height = 6
+
+    @property
+    def limit(self):
+        return self.height if self.enabled else inf
+
+
 class Scene(Model):
     terrain: Terrain = "canyon"
     drones: list[Aircraft] = Field(min_length=1, max_length=24)
@@ -138,6 +147,19 @@ class Scene(Model):
     cruise: float = Field(default=2, ge=0.1, le=10)
     loop: bool = True
     algorithm: Literal["custom", "beacon"] = "beacon"
+    ceiling: FlightCeiling = Field(default_factory=FlightCeiling)
+
+    def ceiling_issue(self):
+        # Keep conflicting scenes editable without moving any saved coordinates.
+        if self.ceiling.enabled:
+            for drone in self.drones:
+                if drone.start[2] > self.ceiling.height:
+                    return f"{drone.id} 初始高度超过禁飞高度 {self.ceiling.height:g} m"
+            for i, point in enumerate(self.waypoints):
+                pos = point.position if isinstance(point, Waypoint) else point
+                if pos[2] > self.ceiling.height:
+                    return f"航点 {i + 1} 超过禁飞高度 {self.ceiling.height:g} m"
+        return ""
 
     @model_validator(mode="after")
     def distinct(self):

@@ -336,6 +336,50 @@ aside > section + section {
 .right {
   border-left: 1px solid var(--stroke);
 }
+.panelTab {
+  display: none;
+}
+@media (width > 1010px) {
+  .layout[data-fold-left="true"] {
+    --left: 0px;
+  }
+  .layout[data-fold-right="true"] {
+    --right: 0px;
+  }
+  .layout[data-fold-left="true"] .left,
+  .layout[data-fold-right="true"] .right {
+    visibility: hidden;
+    overflow: hidden;
+  }
+  .app:not(.full) .panelTab {
+    display: flex;
+    position: absolute;
+    z-index: 2;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 22px;
+    height: 52px;
+    background: #151e28eb;
+    color: #c2d0dc;
+    border: 1px solid #ffffff30;
+    box-shadow: 0 2px 9px #0003;
+  }
+  .app:not(.full) .panelTab:hover {
+    color: var(--mint);
+    background: #202a36;
+  }
+  .panelTab svg {
+    stroke-width: 2.25;
+  }
+  .tab-left {
+    left: 0;
+    border-radius: 0 10px 10px 0;
+  }
+  .tab-right {
+    right: 0;
+    border-radius: 10px 0 0 10px;
+  }
+}
 .fleet {
   padding: calc(var(--pad) - 2px) 12px var(--pad);
   display: flex;
@@ -1343,6 +1387,62 @@ input {
 .toolgrid svg {
   width: 23px;
   height: 23px;
+}
+.ceilingPanel {
+  padding-block: 16px;
+}
+.ceilingControl {
+  margin-top: 12px;
+  padding: 10px 12px;
+  width: 100%;
+  background: var(--lt);
+  border: 1px solid #394350;
+  border-radius: 7px;
+  font-size: 12px;
+  color: #cdd5e1;
+  gap: 6px;
+}
+.ceilingControl[aria-pressed="true"] {
+  background: #332329;
+  border-color: #a4565e;
+}
+.ceilingControl > :is(strong, svg:first-child) {
+  color: #ff9a99;
+  font-size: 14px;
+}
+.ceilingIssue {
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #ff9a99;
+  margin: 9px 0 0;
+}
+.ceilingTag {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  transform: translate(-50%, -50%);
+  padding: 5px 10px;
+  color: #fff3ef;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: #68272eea;
+  border: 1px solid #ff8c8c;
+  border-radius: 16px;
+  box-shadow: 0 2px 8px #1d0e1360;
+}
+button.ceilingTag {
+  pointer-events: auto;
+}
+button.ceilingTag:hover {
+  background: #9c3944;
+}
+.ceilingTag svg {
+  height: 14px;
+  width: 14px;
 }
 @media (max-height: 820px) {
   :root {

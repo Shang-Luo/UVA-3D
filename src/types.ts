@@ -46,7 +46,10 @@ export const phases = {
   complete: "已到达",
   blocked: "通路受阻",
 };
+export type FlightCeiling = { enabled: boolean; height: number };
+export const defaultCeiling: FlightCeiling = { enabled: false, height: 6 };
 export type Scene = {
+  ceiling?: FlightCeiling;
   terrain: keyof typeof terrains;
   obstacles: Obstacle[];
   drones: Drone[];
@@ -89,6 +92,7 @@ export type Frame = {
   control?: ControlState;
   finished: boolean;
   blocked: boolean;
+  blockedReason?: string;
   plan: V[];
   beacon?: BeaconSignal & {
     phase: keyof typeof phases;

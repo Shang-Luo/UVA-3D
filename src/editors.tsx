@@ -18,6 +18,9 @@ import {
   Save,
   Undo2,
   ListChecks,
+  RotateCw,
+  ArrowUpToLine,
+  AlertTriangle,
 } from "lucide-react";
 import { Modal, Num, Position, Switch } from "./ui";
 import {
@@ -28,6 +31,7 @@ import {
   obstacleSizes as sizes,
   type Scene,
   type Kind,
+  type FlightCeiling,
   type Obstacle,
   type V,
 } from "./types";
@@ -49,6 +53,11 @@ export function MapList({
   toggleMulti,
   all,
   clear,
+  ceiling,
+  selectedCeiling,
+  toggleCeiling,
+  selectCeiling,
+  ceilingIssue,
 }: {
   cfg: Scene;
   choose: (i: number, additive?: boolean) => void;
@@ -59,6 +68,11 @@ export function MapList({
   toggleMulti: () => void;
   all: () => void;
   clear: () => void;
+  ceiling: FlightCeiling;
+  selectedCeiling: boolean;
+  toggleCeiling: () => void;
+  selectCeiling: () => void;
+  ceilingIssue?: string;
 }) {
   return (
     <>
@@ -81,12 +95,35 @@ export function MapList({
             );
           })}
         </div>
-        <p>含桨机宽 {droneWidth.toFixed(2)} m · 近景网格 2 m</p>
-        <p>
-          {tool
-            ? "点击空地放置" + kinds[tool]
-            : "按住 Ctrl / Shift 点击可多选。拖动选中项移动，蓝点标出可对齐的位置。"}
-        </p>
+      </section>
+      <section className="pad ceilingPanel">
+        <div className="split">
+          <h2>禁飞高度</h2>
+          <Switch
+            title="禁飞高度"
+            on={ceiling.enabled}
+            toggle={toggleCeiling}
+          />
+        </div>
+        {ceiling.enabled && (
+          <button
+            className="ceilingControl"
+            aria-pressed={selectedCeiling}
+            title="旋转 · 调整禁飞高度"
+            onClick={selectCeiling}
+          >
+            <ArrowUpToLine />
+            <strong>{ceiling.height} m</strong>
+            <span className="spacer" />
+            调整高度 <RotateCw />
+          </button>
+        )}
+        {ceiling.enabled && ceilingIssue && (
+          <p role="alert" className="ceilingIssue">
+            <AlertTriangle />
+            {ceilingIssue}
+          </p>
+        )}
       </section>
       <section className="pad scroll">
         <h2>
@@ -126,6 +163,40 @@ export function MapList({
         })}
       </section>
     </>
+  );
+}
+export function CeilingDetails({
+  height,
+  set,
+  snap,
+  toggle,
+}: {
+  height: number;
+  set: (height: number) => void;
+  snap: boolean;
+  toggle: () => void;
+}) {
+  return (
+    <section className="pad scroll">
+      <h2>禁飞高度</h2>
+      <div className="fields">
+        <Num
+          label="高度 Z"
+          n={height}
+          set={set}
+          min={0.4}
+          max={60}
+          step={0.01}
+          rejectInvalid
+        />
+      </div>
+      <div className="setting split">
+        拖动吸附 · 2 m
+        <Switch title="拖动时吸附到 2 米倍数" on={snap} toggle={toggle} />
+      </div>
+      <p>全图生效。无人机中心、起点和航点的高度不能超过红色平面。</p>
+      <p>拖动 Z 箭头或输入 0.4 至 60 m 的高度。按 Ctrl + Z 撤销。</p>
+    </section>
   );
 }
 export function MapDetails({

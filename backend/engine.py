@@ -8,10 +8,10 @@ from .mission import Mission, broadcast, next_target
 from .model import HZ, Field, Identity, Model, Scene
 from .observations import beacon_data, body_points, observation
 from .sensors import sample
-from .voxel_planner import CELL
 
 DT = 1 / HZ
 CONTROL_TICKS = HZ // 10
+MAX_ACCEL = 5.5
 
 
 class Command(Model):
@@ -21,6 +21,23 @@ class Command(Model):
 
 def limited(x, max_norm):
     return x / np.maximum(1, np.linalg.norm(x, axis=1, keepdims=True) / max_norm)
+
+
+def limit_ascent(acc, vz, headroom):
+    """Reserve braking distance without exceeding the total acceleration budget."""
+    # With next vertical speed u, leave u²/(2b) plus 0.25 s of headroom
+    # after this step's trapezoidal displacement (vz + u) * DT / 2.
+    brake = 4.0
+    margin = brake * (0.25 + DT / 2)
+    distance = np.maximum(0, headroom - vz * (DT / 2))
+    speed = np.sqrt(margin**2 + 2 * brake * distance) - margin
+    bound = np.maximum(-brake, (speed - vz) / DT)
+    adjust = acc[:, 2] > bound
+    if adjust.any():
+        acc[adjust, 2] = bound[adjust]
+        # Give braking priority over a simultaneous hard lateral turn.
+        lateral = np.sqrt(MAX_ACCEL**2 - bound[adjust] ** 2)
+        acc[adjust, :2] = limited(acc[adjust, :2], lateral[:, None])
 
 
 class Engine:
@@ -47,15 +64,22 @@ class Engine:
         self.commands = None
         self.contact = self.world.collision(self.pos, self.pos, self.rot, self.rot)
         self.plan = []
-        self.blocked = False
+        self.ceiling_issue = cfg.ceiling_issue()
+        self.blocked = bool(self.ceiling_issue)
         sample(self)
         self.nav = None
         self.missions = []
-        if cfg.algorithm == "beacon" and cfg.waypoints and not self.contact:
-            self.nav = Navigator(cfg.cruise, REST_HEIGHT)
+        if self.blocked or self.contact or not cfg.waypoints:
+            return
+        if cfg.algorithm == "beacon":
+            self.nav = Navigator(
+                cfg.cruise, REST_HEIGHT, cfg.ceiling.limit - self.starts[0, 2]
+            )
             self.navigate()
-        elif cfg.algorithm == "custom" and cfg.waypoints and not self.contact:
-            self.missions = [Mission(cfg.waypoints, cfg.loop) for _ in cfg.drones]
+        else:
+            self.missions = [
+                Mission(cfg.waypoints, cfg.loop, cfg.ceiling.limit) for _ in cfg.drones
+            ]
             self.update_missions()
 
     def broadcast(self, receiver):
@@ -136,7 +160,7 @@ class Engine:
         self.plan = (
             [self.pos[0].tolist()]
             + [
-                (self.starts[0] + np.multiply(node, CELL)).tolist()
+                (self.starts[0] + nav.route_position(node)).tolist()
                 for node in nav.route[:-1]
             ]
             + [(self.starts[0] + nav.destination).tolist()]
@@ -181,9 +205,14 @@ class Engine:
             # Bound sampling history even when automatic flight skips callbacks.
             self.history = [{} for _ in self.cfg.drones]
         # Velocity-controlled point dynamics with acceleration and attitude limits.
-        acc = limited((desired - self.vel) * 4.0, 5.5)
+        acc = limited((desired - self.vel) * 4.0, MAX_ACCEL)
+        if self.cfg.ceiling.enabled:
+            limit_ascent(acc, self.vel[:, 2], self.cfg.ceiling.height - self.pos[:, 2])
         vel = self.vel + acc * DT
         pos = self.pos + (vel + self.vel) * (0.5 * DT)
+        if self.cfg.ceiling.enabled:
+            # Bound floating-point drift at the plane.
+            np.minimum(pos[:, 2], self.cfg.ceiling.height, out=pos[:, 2])
         yaw = self.rpy[:, 2]
         sy, cy = np.sin(yaw), np.cos(yaw)
         ref = np.column_stack(
@@ -290,6 +319,8 @@ class Engine:
             needControl=self.need_control,
             vision=self.vision,
         )
+        if self.ceiling_issue:
+            result["blockedReason"] = self.ceiling_issue
         if self.need_control:
             result["control"] = self.control_state()
         if self.nav:

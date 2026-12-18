@@ -69,7 +69,7 @@ export function axisDistance(h: Handle, dx: number, dy: number) {
 }
 
 export function dragPosition(
-  point: Waypoint | { kind: "container"; position: V },
+  point: Waypoint | { kind: "container" | "ceiling"; position: V },
   axis: number,
   h: Handle,
   dx: number,

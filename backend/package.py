@@ -15,6 +15,7 @@ PATTERNS = (
     "docs/waypoint-tools.png",
     "docs/container-rotation.png",
     "docs/box-resize.png",
+    "docs/flight-ceiling.png",
     "docs/obstacle-drag.png",
     "docs/route-clearance.png",
     "docs/placement.png",
