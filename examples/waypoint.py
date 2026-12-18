@@ -1,52 +1,40 @@
-"""单机入门示例。加载「空白网格」后导入这个文件。
+"""单机信标跟踪示例。用空白网格试飞，或添加中途点和降落点。
 
-按航点顺序飞行。雷达发现前方有障碍时刹停，不会绕路。
-遇到降落点时保持悬停。自动触地、复飞请使用单机信标导航。
+雷达发现前方有障碍时刹停，不做绕路规划。切换航点、降落和复飞由平台完成。
 """
 
-from math import dist, sqrt
-
-# 每次重置仿真会重新加载文件。一次运行中的多次 step 调用共享此变量。
-target = 0
+from math import hypot
 
 
 def step(state):
-    global target
     drone = state["drones"][0]
-    points = state["waypointDetails"]
-    position = drone["position"]
+    goal = drone["beacon"]
 
     def command(velocity, text):
         return {drone["id"]: {"velocity": velocity, "message": text}}
 
     stop = [0.0, 0.0, 0.0]
-    if not points or target >= len(points):
-        return command(stop, "已完成")
-    goal = points[target]
-    if goal["kind"] == "land":
-        return command(stop, "示例仅跟踪中途点")
-    distance = dist(goal["position"], position)
-    if distance <= goal["radius"]:
-        target += 1
-        if state["loop"]:
-            target %= len(points)
-        return command(stop, "进入航点范围")
+    if goal is None:
+        return command(stop, "等待信标")
 
-    # 目标方向与速度都按东、北、上排列。接近目标时减速。
-    direction = [(g - p) / distance for g, p in zip(goal["position"], position)]
-    speed = min(state["cruise"], 1.2, distance)
+    # 信号和雷达回波均以机身中心为原点，轴向依次为东、北、上。
+    dx, dy, dz = goal["relative"]
+    if goal["kind"] == "land":
+        dz = 0.0  # 飞到降落圆盘上方，平台接管下降。
+    distance = hypot(dx, dy, dz)
+    if distance <= goal["radius"]:
+        return command(stop, "进入航点范围")
+    direction = [v / distance for v in (dx, dy, dz)]
+    speed = min(1.2, distance)
     scan = drone["sensors"].get("lidar")
     if not scan:
         return command(stop, "等待激光雷达")
 
-    # 相对雷达的回波转换成相对机身中心的向量。两者使用相同的世界轴。
-    offset = [a - b for a, b in zip(scan["origin"], position)]
-    for point in scan["points"]:
-        v = [a + b for a, b in zip(point, offset)]
+    for v in scan["points"]:
         ahead = sum(a * b for a, b in zip(v, direction))
         if 0 < ahead < min(1.8, distance + 0.5):
-            lateral = sqrt(sum((a - ahead * b) ** 2 for a, b in zip(v, direction)))
+            lateral = hypot(*(a - ahead * b for a, b in zip(v, direction)))
             if lateral < 0.8:
                 return command(stop, "前方有障碍")
 
-    return command([speed * a for a in direction], f"前往航点 {target + 1}")
+    return command([speed * a for a in direction], "正在跟踪信标")

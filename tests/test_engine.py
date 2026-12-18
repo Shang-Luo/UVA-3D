@@ -113,7 +113,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(e.tick, 20)
         self.assertGreater(e.vel[0, 0], 0)
         self.assertEqual(e.readings[1]["radio"]["peers"][0]["message"], "test")
-        first = json.loads(f)["drones"][0]
+        first = json.loads(f)["control"]["drones"][0]
         self.assertIn("sensors", first)
         self.assertEqual(len(first["samples"]["imu"]), 20)
         self.assertEqual(len(first["samples"]["flow"]), 5)

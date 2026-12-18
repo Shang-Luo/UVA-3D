@@ -39,7 +39,8 @@ export function waypoint(w: V | Waypoint): Waypoint {
 }
 export const phases = {
   navigate: "寻路",
-  descending: "下降",
+  braking: "降落制动",
+  descending: "自动下降",
   landed: "已着陆",
   takeoff: "自动起飞",
   complete: "已到达",
@@ -55,14 +56,26 @@ export type Scene = {
   loop: boolean;
   algorithm: "custom" | "beacon";
 };
+export type BeaconSignal = {
+  relative: V;
+  kind: Waypoint["kind"];
+  radius: number;
+};
+export type ControlState = {
+  drones: {
+    id: string;
+    sensors: Record<string, unknown>;
+    samples: Record<string, unknown[]>;
+    beacon: BeaconSignal | null;
+  }[];
+};
 export type DroneState = {
   id: string;
   position: V;
   velocity: V;
   rpy: V;
   battery: number;
-  sensors?: Record<string, any>;
-  samples?: Record<string, any[]>;
+  mission?: BeaconSignal & { phase: keyof typeof phases; target: number };
 };
 export type Frame = {
   tick: number;
@@ -73,14 +86,12 @@ export type Frame = {
   contact: [string, string] | null;
   target: number;
   needControl: boolean;
+  control?: ControlState;
   finished: boolean;
   blocked: boolean;
   plan: V[];
-  beacon?: {
+  beacon?: BeaconSignal & {
     phase: keyof typeof phases;
-    relative: V;
-    kind: Waypoint["kind"];
-    radius: number;
     points: V[];
     count: number;
   };

@@ -294,9 +294,8 @@ export function RouteList({
       <p>
         选中航点后可沿箭头拖动。单击地面取消选中，再次单击添加航点。右上角网格按钮可开启
         2 米吸附。
-        {cfg.algorithm === "beacon"
-          ? "中途点进入半径后切换。降落点落稳 1 秒，有后续航点时自动起飞。"
-          : "自定义算法可读取航点和半径。切换航点、避障和升降由脚本控制。"}
+        进入中途点半径后自动切换。飞到降落区上方后，平台接管下降，落稳 1
+        秒后有后续航点时自动起飞。
       </p>
       {cfg.waypoints.map((w, i) => (
         <button
@@ -421,11 +420,9 @@ export function RouteDetails({
             set={(radius) => update({ ...info, radius })}
           />
           <p>
-            {!solo
-              ? "航点类型与半径通过 waypointDetails 传给脚本。"
-              : info.kind === "land"
-                ? "地面高度 0 m，需在圆内触地。"
-                : "进入以此点为中心的球形范围即通过。"}
+            {info.kind === "land"
+              ? "平台在降落区内控制触地。有下一航点时自动起飞。"
+              : "进入以此点为中心的球形范围即通过。"}
           </p>
           <div className="actions">
             <button
@@ -460,14 +457,18 @@ export function RouteDetails({
         </>
       )}
       <h4>{label}</h4>
-      <Num
-        label="巡航速度"
-        n={s.cruise}
-        unit="m/s"
-        set={(cruise) => set({ ...s, cruise })}
-        min={0.1}
-        max={solo ? 2 : 10}
-      />
+      {solo ? (
+        <Num
+          label="巡航速度"
+          n={s.cruise}
+          unit="m/s"
+          set={(cruise) => set({ ...s, cruise })}
+          min={0.1}
+          max={2}
+        />
+      ) : (
+        <p>脚本根据当前信标和传感器输出速度。平台自动切换航点、降落和复飞。</p>
+      )}
       <div className="split setting">
         循环执行
         <Switch
@@ -522,7 +523,7 @@ export function Algorithms({
                 <small>
                   {beacon
                     ? "当前信标 + 激光雷达 · 三维避障 · 限速 2 m/s"
-                    : "每仿真秒调用 10 次 step(state) · 支持多机"}
+                    : "当前信标 + 传感器 · 10 Hz 速度控制 · 支持多机"}
                 </small>
               </span>
               {algo === key && <Check />}
@@ -569,23 +570,34 @@ export function Algorithms({
         <details className="apiHelp">
           <summary>Python 接口说明</summary>
           <p>
-            定义同步函数 step(state)。仿真从 0 秒开始，每隔 0.1 秒调用一次，间隔
-            20 个物理步。每次返回所有无人机的目标速度。
+            导航时每 0.1 个仿真秒调用一次 step(state)。每架无人机仅提供
+            id、sensors、samples 和当前信标
+            beacon。脚本无法直接读取地图、绝对位置或完整航线。
           </p>
-          <pre>
-            {
-              'def step(state):\n    return {d["id"]: {"velocity": [0, 0, 0]}\n            for d in state["drones"]}'
-            }
-          </pre>
+          <pre>{`from math import hypot
+
+def step(state):
+    d = state["drones"][0]
+    b = d["beacon"]
+    if not b:
+        return {}
+    x, y, z = b["relative"]
+    if b["kind"] == "land":
+        z = 0
+    k = max(1, hypot(x, y, z))
+    v = [x / k, y / k, z / k]
+    return {d["id"]: {"velocity": v}}`}</pre>
           <p>
-            每架飞机提供 position、velocity、sensors 最新读数和 samples
-            采样历史。激光雷达点云在
-            sensors["lidar"]["points"]。航点类型和半径见
-            state["waypointDetails"]。
+            上例只跟踪单机信标。请在空白网格试飞。可下载「航点示例」查看雷达刹停逻辑。
           </p>
           <p>
-            速度按东、北、上排列，单位 m/s。可选 message
-            用于广播。自定义模式由脚本负责避障和切换航点，自动着陆仅在信标模式可用。
+            beacon 包含相对机身的 relative、类型 kind 和范围半径
+            radius。无目标时为 None。雷达 points
+            与速度均按东、北、上排列，单位分别为 m、m/s。
+          </p>
+          <p>
+            脚本负责寻路与避障。进入中途点球体后自动切换，飞到降落区上方后平台接管制动和下降。落稳
+            1 秒后，若有后续航点则自动复飞。接管期间该机的速度指令不生效。
           </p>
         </details>
         <p>

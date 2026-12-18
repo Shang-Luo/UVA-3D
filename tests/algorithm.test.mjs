@@ -39,27 +39,38 @@ test("old scenes retain edits, drones and typed waypoints across migration", () 
   assert.throws(() => restoreScene({ ...scene, algorithm: "unknown" }));
 });
 
-test("step receives both legacy coordinates and full waypoint details", () => {
+test("only the controller projection can be sent to the Python worker", () => {
+  const beacon = { kind: "land", relative: [2, 3, -2], radius: 0.8 };
+  const sensors = { lidar: { points: [[0, 1, -1]], time: 0.1 } };
+  const samples = { imu: [{ time: 0.1 }] };
+  const observation = { id: "A", beacon, sensors, samples };
   const frame = {
-    tick: 20,
-    time: 0.1,
-    physicsHz: 200,
-    controlTicks: 20,
-    drones: [{ id: "A", samples: { imu: [{ time: 0.1 }] } }],
+    drones: [{ id: "A", position: [100, 200, 3], battery: 85, rpy: [0, 0, 1] }],
+    vision: { poses: { A: { position: [100, 200, 3] } } },
+    waypoints: scene.waypoints,
+    obstacles: scene.obstacles,
+    detail: { origin: [100, 200, 3.13] },
+    target: 1,
+    needControl: true,
+    control: {
+      drones: [
+        {
+          ...observation,
+          position: [8, 9, 10],
+          beacon: { ...beacon, target: 1 },
+        },
+      ],
+      loop: true,
+    },
   };
-  const state = controlState(frame, scene);
-  assert.equal(state.dt, 0.1);
-  assert.deepEqual(state.drones, frame.drones);
-  assert.deepEqual(state.waypoints, [
-    [1, 2, 3],
-    [4, 5, 0],
-  ]);
-  assert.deepEqual(state.waypointDetails, [
-    { kind: "transit", position: [1, 2, 3], radius: 0.4 },
-    scene.waypoints[1],
-  ]);
-  assert.deepEqual(state.obstacles, scene.obstacles);
-  assert.equal(state.loop, true);
-  assert.equal(state.cruise, 2.5);
-  assert.equal(scene.waypoints[1].kind, "land");
+  assert.deepEqual(controlState(frame), { drones: [observation] });
+  assert.throws(() => controlState({ ...frame, control: undefined }));
+  assert.throws(() => controlState({ ...frame, needControl: false }));
+  assert.deepEqual(
+    controlState({
+      ...frame,
+      control: { drones: [{ ...observation, beacon: null }] },
+    }).drones[0].beacon,
+    null,
+  );
 });

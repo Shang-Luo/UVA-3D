@@ -2,9 +2,11 @@ import math
 
 import numpy as np
 
-from .beacon import Navigator, Signal
+from .beacon import Navigator
 from .geometry import REST_HEIGHT, World, rotation
-from .model import AIRFRAME, HZ, Field, Identity, Model, Scene, Waypoint
+from .mission import Mission, broadcast, next_target
+from .model import HZ, Field, Identity, Model, Scene
+from .observations import beacon_data, body_points, observation
 from .sensors import sample
 from .voxel_planner import CELL
 
@@ -37,6 +39,7 @@ class Engine:
         self.rpy[:, 2] = [d.yaw for d in cfg.drones]
         self.rot = rotation(self.rpy)
         self.battery = np.array([d.battery for d in cfg.drones], float)
+        self.lidar_offsets = np.zeros_like(self.pos)
         self.readings = [{} for _ in cfg.drones]
         self.history = [{} for _ in cfg.drones]
         self.messages = ["HELLO " + name for name in self.world.ids]
@@ -47,16 +50,63 @@ class Engine:
         self.blocked = False
         sample(self)
         self.nav = None
+        self.missions = []
         if cfg.algorithm == "beacon" and cfg.waypoints and not self.contact:
             self.nav = Navigator(cfg.cruise, REST_HEIGHT)
             self.navigate()
+        elif cfg.algorithm == "custom" and cfg.waypoints and not self.contact:
+            self.missions = [Mission(cfg.waypoints, cfg.loop) for _ in cfg.drones]
+            self.update_missions()
 
     def broadcast(self, receiver):
-        # The transmitter alone knows the current waypoint in the world frame.
-        w = self.cfg.waypoints[self.target]
-        if not isinstance(w, Waypoint):
-            w = Waypoint(kind="transit", position=w, radius=0.4)
-        return Signal(tuple(w.position - receiver), w.kind, w.radius)
+        return broadcast(self.cfg.waypoints[self.target], receiver)
+
+    def update_missions(self):
+        for i, mission in enumerate(self.missions):
+            previous = mission.target
+            mission.update(
+                self.pos[i],
+                self.vel[i],
+                self.tick,
+                self.tick % CONTROL_TICKS == 0,
+                self.readings[i],
+                self.lidar_offsets[i],
+            )
+            if self.commands is not None and previous != mission.target:
+                # A command for the old beacon must not steer the next leg.
+                self.commands[i] = 0
+            if mission.done:
+                self.vel[i] = 0
+        self.target = self.missions[0].target
+        self.blocked = any(m.phase == "blocked" for m in self.missions)
+        self.finished = all(m.done for m in self.missions)
+
+    @property
+    def need_control(self):
+        return (
+            self.cfg.algorithm == "custom"
+            and self.commands is None
+            and not (self.contact or self.finished or self.blocked)
+            and (not self.missions or any(m.manual for m in self.missions))
+        )
+
+    def control_state(self):
+        # No frame, configuration, world pose or mission state enters this object.
+        return {
+            "drones": [
+                observation(
+                    name,
+                    self.readings[i],
+                    self.history[i],
+                    self.missions[i].signal(self.pos[i])
+                    if self.missions and self.missions[i].manual
+                    else None,
+                    self.starts[i, 2],
+                    self.lidar_offsets[i],
+                )
+                for i, name in enumerate(self.world.ids)
+            ]
+        }
 
     def navigate(self):
         nav = self.nav
@@ -67,15 +117,13 @@ class Engine:
         signal = self.broadcast(self.pos[0])
         nav.fix(signal, now)
         if scan["time"] == now:
-            offset = self.rot[0, :, 2] * AIRFRAME["lidarHeight"]
-            nav.scan(np.asarray(scan["points"]).reshape(-1, 3) + offset)
+            nav.scan(body_points(scan, self.lidar_offsets[0]))
         if self.tick % CONTROL_TICKS:
             return
         if nav.fly(signal, now):
-            if self.target + 1 < len(self.cfg.waypoints) or (
-                self.cfg.loop and len(self.cfg.waypoints) > 1
-            ):
-                self.target = (self.target + 1) % len(self.cfg.waypoints)
+            index = next_target(self.target, len(self.cfg.waypoints), self.cfg.loop)
+            if index is not None:
+                self.target = index
                 nav.lock(self.broadcast(self.pos[0]))
             else:
                 self.finished = True
@@ -97,9 +145,10 @@ class Engine:
         )
 
     def control(self, commands: dict[Identity, Command]):
+        if not self.need_control:
+            raise ValueError("当前无需控制指令")
         if not set(commands).issubset(self.world.ids):
             raise ValueError("控制指令包含未知飞机")
-        self.history = [{} for _ in self.cfg.drones]
         idle = Command(velocity=(0, 0, 0))
         self.commands = limited(
             np.clip([commands.get(k, idle).velocity for k in self.world.ids], -12, 12),
@@ -111,15 +160,26 @@ class Engine:
         if self.nav:
             return self.nav.velocity[None, :]
         if self.cfg.algorithm == "custom":
-            if self.commands is None:
+            if self.need_control:
                 raise ValueError("等待算法控制指令")
-            return self.commands
+            desired = (
+                self.commands.copy()
+                if self.commands is not None
+                else np.zeros_like(self.pos)
+            )
+            for i, mission in enumerate(self.missions):
+                if not mission.manual:
+                    desired[i] = mission.velocity
+            return desired
         return np.zeros_like(self.pos)
 
     def advance(self):
         if self.contact or self.blocked or self.finished:
             return False
         desired = self.guidance()
+        if self.cfg.algorithm == "custom" and self.tick % CONTROL_TICKS == 0:
+            # Bound sampling history even when automatic flight skips callbacks.
+            self.history = [{} for _ in self.cfg.drones]
         # Velocity-controlled point dynamics with acceleration and attitude limits.
         acc = limited((desired - self.vel) * 4.0, 5.5)
         vel = self.vel + acc * DT
@@ -140,26 +200,27 @@ class Engine:
         rpy = self.rpy + DT * rates
         # Resolve only a gentle, in-disk touchdown. Leave the entire swept
         # obstacle/rotor collision test active, including during lift-off.
-        touchdown = (
-            self.nav
-            and self.nav.phase == "descending"
-            and pos[0, 2] <= REST_HEIGHT
-            and np.linalg.norm(vel[0]) < 0.35
-            and np.linalg.norm(self.broadcast(pos[0]).relative[:2])
-            <= self.cfg.waypoints[self.target].radius
-        )
-        if touchdown:
-            pos[0, 2] = math.nextafter(REST_HEIGHT, math.inf)
-            vel[:] = 0
-            acc[:] = 0
-            rates[:] = 0
-            rpy[:, :2] = 0
+        touchdowns = []
+        for i, pilot in enumerate([self.nav] if self.nav else self.missions):
+            if pilot.phase != "descending" or pos[i, 2] > REST_HEIGHT:
+                continue
+            signal = self.broadcast(pos[i]) if self.nav else pilot.signal(pos[i])
+            if (
+                np.linalg.norm(vel[i]) < 0.35
+                and math.hypot(*signal.relative[:2]) <= signal.radius
+            ):
+                pos[i, 2] = math.nextafter(REST_HEIGHT, math.inf)
+                vel[i] = 0
+                acc[i] = 0
+                rates[i] = 0
+                rpy[i, :2] = 0
+                touchdowns.append(pilot)
         rot = rotation(rpy)
         self.contact = self.world.collision(self.pos, pos, self.rot, rot)
         if self.contact:
             return False
-        if touchdown:
-            self.nav.touchdown((self.tick + 1) / HZ)
+        for pilot in touchdowns:
+            pilot.touchdown((self.tick + 1) / HZ)
         # Body angular rates for ZYX Euler angles.
         a, b = self.rpy[:, :2].T
         u, v, w = rates.T
@@ -178,16 +239,26 @@ class Engine:
         sample(self)
         if self.nav:
             self.navigate()
+        elif self.missions:
+            self.update_missions()
         if self.tick % CONTROL_TICKS == 0:
             self.commands = None
         return True
 
+    def controller_frame(self):
+        """Public custom protocol. Inspection keys cannot expand the payload."""
+        result = {
+            "needControl": self.need_control,
+            "finished": self.finished,
+            "blocked": self.blocked,
+            "contact": bool(self.contact),
+        }
+        if self.need_control:
+            result["control"] = self.control_state()
+        return result
+
     def snapshot(self, inspect="", selected=""):
-        ask = (
-            self.cfg.algorithm == "custom"
-            and self.commands is None
-            and not self.contact
-        )
+        """Spectator data for rendering. Only control is forwarded to Python."""
         drones = []
         for i, name in enumerate(self.world.ids):
             d = dict(
@@ -197,9 +268,13 @@ class Engine:
                 rpy=self.rpy[i].tolist(),
                 battery=round(self.battery[i], 2),
             )
-            if ask:
-                d["sensors"] = self.readings[i]
-                d["samples"] = self.history[i]
+            if self.missions:
+                mission = self.missions[i]
+                d["mission"] = {
+                    "target": mission.target,
+                    "phase": mission.phase,
+                    **beacon_data(mission.signal(self.pos[i])),
+                }
             drones.append(d)
         result = dict(
             time=self.tick / HZ,
@@ -212,9 +287,11 @@ class Engine:
             finished=self.finished,
             blocked=self.blocked,
             plan=self.plan,
-            needControl=ask,
+            needControl=self.need_control,
             vision=self.vision,
         )
+        if self.need_control:
+            result["control"] = self.control_state()
         if self.nav:
             signal = self.broadcast(self.pos[0])
             result["beacon"] = {

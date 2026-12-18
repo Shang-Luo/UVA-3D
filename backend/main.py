@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Request as HttpRequest
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
@@ -53,28 +54,33 @@ class Request(Model):
     commands: dict[Identity, Command] | None = Field(default=None, max_length=24)
 
 
-def handle(engine, raw):
+def handle(engine, raw, view=False):
     req = Request.model_validate_json(raw)
     if req.scene is not None:
         engine = Engine(req.scene)
     if req.commands is not None:
         engine.control(req.commands)
     for _ in range(req.steps):
-        if engine.cfg.algorithm == "custom" and engine.commands is None:
+        if engine.need_control:
             break
         if not engine.advance() or engine.finished or engine.blocked:
             break
-    result = engine.snapshot(req.inspect, req.selected)
+    if engine.cfg.algorithm == "custom" and not view:
+        result = engine.controller_frame()
+    else:
+        result = engine.snapshot(req.inspect, req.selected)
     if req.scene:
         result["loaded"] = True
     return engine, json.dumps(result, separators=(",", ":"), allow_nan=False)
 
 
 @app.websocket("/ws")
+@app.websocket("/ws/view")
 async def stream(ws: WebSocket):
     import asyncio
 
     await ws.accept()
+    view = ws.scope["route"].path == "/ws/view"
     engine = Engine(demo())
     try:
         while True:
@@ -82,7 +88,7 @@ async def stream(ws: WebSocket):
             try:
                 if len(raw) > 262144:
                     raise ValueError("配置文件过大")
-                engine, response = await asyncio.to_thread(handle, engine, raw)
+                engine, response = await asyncio.to_thread(handle, engine, raw, view)
                 await ws.send_text(response)
             except ValidationError as exc:
                 err = exc.errors(include_input=False)[0]
@@ -93,6 +99,22 @@ async def stream(ws: WebSocket):
                 await ws.send_json(dict(error=str(exc)))
     except WebSocketDisconnect:
         pass
+
+
+@app.get("/algorithm.js")
+def worker(request: HttpRequest):
+    # The worker can load the bundled runtime, but not the editor's scene
+    # routes, download endpoint, WebSockets or additional workers.
+    runtime = str(request.base_url).rstrip("/") + "/python/"
+    policy = (
+        "default-src 'none'; worker-src 'none'; "
+        f"script-src 'wasm-unsafe-eval' {runtime}; connect-src {runtime}"
+    )
+    return FileResponse(
+        ROOT / "public" / "algorithm.js",
+        media_type="text/javascript",
+        headers={"Content-Security-Policy": policy, "Cache-Control": "no-store"},
+    )
 
 
 if (ROOT / "dist").exists():

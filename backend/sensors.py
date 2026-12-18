@@ -133,7 +133,8 @@ def sample(sim):
     for i, k, dirs, vec, out in rays:
         n = len(vec)
         if k == "lidar":
-            origins[cursor : cursor + n] += r[i, :, 2] * AIRFRAME["lidarHeight"]
+            sim.lidar_offsets[i] = r[i, :, 2] * AIRFRAME["lidarHeight"]
+            origins[cursor : cursor + n] += sim.lidar_offsets[i]
         cursor += n
     dist, faces = sim.world.cast(
         origins, np.concatenate([x[3] for x in rays]), owners, p, 60.0

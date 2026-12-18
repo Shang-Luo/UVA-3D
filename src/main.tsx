@@ -454,6 +454,7 @@ function App() {
   const i = Math.min(selected, (cfg?.drones.length ?? 1) - 1);
   const drone = cfg?.drones[i],
     d = frame?.drones[i];
+  const signal = d?.mission ?? frame?.beacon;
   const layers = w?.layers;
   const lastWaypoint = routeScene?.waypoints.at(-1);
   const lastPosition = lastWaypoint && waypoint(lastWaypoint).position;
@@ -1005,26 +1006,27 @@ function App() {
                   <ChevronRight />
                 </button>
               </section>
-              {frame.beacon && (
+              {signal && (
                 <section className="pad signal">
                   <div className="split">
                     <h3>
                       <Radio />
-                      信标 {frame.target + 1} / {cfg.waypoints.length}
+                      信标 {(d.mission?.target ?? frame.target) + 1} /{" "}
+                      {cfg.waypoints.length}
                     </h3>
-                    <strong>{phases[frame.beacon.phase]}</strong>
+                    <strong>{phases[signal.phase]}</strong>
                   </div>
                   <div className="split">
                     <span>
-                      {frame.beacon.kind === "land" ? "降落点" : "中途点"} · R{" "}
-                      {frame.beacon.radius} m
+                      {signal.kind === "land" ? "降落点" : "中途点"} · R{" "}
+                      {signal.radius} m
                     </span>
                     <span>
-                      {frame.beacon.kind === "land" ? "水平 " : "距离 "}
+                      {signal.kind === "land" ? "水平 " : "距离 "}
                       {Math.hypot(
-                        ...frame.beacon.relative.slice(
+                        ...signal.relative.slice(
                           0,
-                          frame.beacon.kind === "land" ? 2 : 3,
+                          signal.kind === "land" ? 2 : 3,
                         ),
                       ).toFixed(2)}{" "}
                       m
@@ -1034,31 +1036,33 @@ function App() {
                     className="delta"
                     title="信标相对机身中心的东、北、上偏移量（米）"
                   >
-                    {frame.beacon.relative.map((n, j) => (
+                    {signal.relative.map((n, j) => (
                       <span key={j}>
                         {"XYZ"[j]}{" "}
                         <b>{(Math.abs(n) < 0.005 ? 0 : n).toFixed(2)}</b>
                       </span>
                     ))}
                   </div>
-                  <div className="split">
-                    <span>
-                      雷达点云 · {frame.beacon.count.toLocaleString()}
-                    </span>
-                    <button
-                      title="导出点云 PLY"
-                      onClick={() =>
-                        download(
-                          new Blob([w.pointMap.ply()], {
-                            type: "application/octet-stream",
-                          }),
-                          "lidar-" + frame.tick + ".ply",
-                        )
-                      }
-                    >
-                      <Download /> PLY
-                    </button>
-                  </div>
+                  {frame.beacon && (
+                    <div className="split">
+                      <span>
+                        雷达点云 · {frame.beacon.count.toLocaleString()}
+                      </span>
+                      <button
+                        title="导出点云 PLY"
+                        onClick={() =>
+                          download(
+                            new Blob([w.pointMap.ply()], {
+                              type: "application/octet-stream",
+                            }),
+                            "lidar-" + frame.tick + ".ply",
+                          )
+                        }
+                      >
+                        <Download /> PLY
+                      </button>
+                    </div>
+                  )}
                 </section>
               )}
               <section className="events">

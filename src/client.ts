@@ -1,4 +1,4 @@
-import { phases, waypoint, type Scene, type Frame } from "./types.ts";
+import { phases, type ControlState, type Scene, type Frame } from "./types.ts";
 
 // Preserve edited legacy fleets. A Python file is never stored with a scene.
 export function restoreScene(
@@ -23,18 +23,22 @@ export function restoreScene(
   };
 }
 
-// Keep the original xyz list for existing scripts, with the full beacon
-// configuration in a separate field for scripts that need landing radii.
-export function controlState(frame: Frame, cfg: Scene) {
-  const waypointDetails = cfg.waypoints.map(waypoint);
+// Never forward the spectator frame, sensor inspector or scene to the worker.
+// Fail closed when connected to an old server without a control projection.
+export function controlState(frame: Frame): ControlState {
+  if (!frame.needControl || !frame.control)
+    throw Error("缺少受限控制数据，请检查后端版本");
   return {
-    ...frame,
-    dt: frame.controlTicks / frame.physicsHz,
-    waypoints: waypointDetails.map((w) => w.position),
-    waypointDetails,
-    obstacles: cfg.obstacles,
-    cruise: cfg.cruise,
-    loop: cfg.loop,
+    drones: frame.control.drones.map(({ id, beacon, sensors, samples }) => ({
+      id,
+      sensors,
+      samples,
+      beacon: beacon && {
+        relative: beacon.relative,
+        kind: beacon.kind,
+        radius: beacon.radius,
+      },
+    })),
   };
 }
 
@@ -114,7 +118,7 @@ export class Simulation {
     const socket = (this.ws = new WebSocket(
       (location.protocol === "https:" ? "wss://" : "ws://") +
         location.host +
-        "/ws",
+        "/ws/view",
     ));
     socket.onopen = () => {
       this.ready = true;
@@ -172,11 +176,30 @@ export class Simulation {
           f.beacon.phase === "landed" ? "success" : "info",
         );
       }
+      f.drones.forEach((d, i) => {
+        const m = d.mission;
+        const old = this.frame?.drones[i]?.mission;
+        if (m && (m.target !== old?.target || m.phase !== old?.phase)) {
+          this.log(
+            (f.drones.length > 1 ? d.id + " · " : "") +
+              "信标 " +
+              (m.target + 1) +
+              " · " +
+              phases[m.phase],
+            m.phase === "landed" ? "success" : "info",
+          );
+        }
+      });
       if (f.finished && !this.frame?.finished) {
         this.pause();
         this.log("任务航点已全部到达", "success");
       }
-      if (this.frame && f.target !== this.frame.target && !f.finished)
+      if (
+        f.beacon &&
+        this.frame &&
+        f.target !== this.frame.target &&
+        !f.finished
+      )
         this.log("前往航点 " + (f.target + 1));
       this.frame = f;
       this.onFrame(f);
@@ -240,7 +263,11 @@ export class Simulation {
         () => fail("step 运行超时，请检查算法。"),
         2500,
       );
-      this.py!.postMessage(controlState(this.frame!, this.cfg!));
+      try {
+        this.py!.postMessage(controlState(this.frame!));
+      } catch (err) {
+        fail(String(err));
+      }
     };
     if (this.py) {
       run();

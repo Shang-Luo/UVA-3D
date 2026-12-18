@@ -241,6 +241,12 @@ export function SensorEditor({
   return (
     <Modal title={d.id + " · 传感器配置"} close={close} wide>
       <div className="body">
+        {cfg.algorithm === "custom" && (
+          <p>
+            自定义脚本接收机身相对点云。GPS
+            只提供速度，气压计只提供相对起点的高度变化，外部视觉定位仅供界面查看。
+          </p>
+        )}
         {Object.keys(names).map((k, i) => {
           const sensor = s[k],
             Icon = symbols[k],
