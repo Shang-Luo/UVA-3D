@@ -45,6 +45,18 @@ class ValidationTests(unittest.TestCase):
                 if msg["type"] in ("complete", "error", "stopped"):
                     return events
 
+    def test_main_entry_also_serves_test_mode(self):
+        from backend.main import app
+
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/val/").status_code, 200)
+            models = client.get("/val/api/catalog").json()["algorithms"]
+            self.assertEqual(
+                [m for m in models if m["kind"] == "pt"],
+                client.get("/api/checkpoints").json(),
+            )
+            self.assertTrue(any(m["id"] == "example" for m in models))
+
     def test_preview_does_not_start_simulation_or_load_scripts(self):
         marker = self.root / "launched"
         (self.algorithms / "idle.py").write_text(f"open({str(marker)!r},'w').close()\n")

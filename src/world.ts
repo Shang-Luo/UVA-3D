@@ -10,7 +10,7 @@ import { cuboid, placeObstacle } from "./container";
 import { DronePreview } from "./drone-preview";
 import { CeilingLayer } from "./ceiling";
 import { RotationRings } from "./rotation-rings";
-import { PointMap } from "./pointmap";
+import { launchHits, PointMap } from "./pointmap";
 import { CameraKeys } from "./navigation";
 import { FramePacer, RateMeter } from "./performance";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
@@ -162,14 +162,19 @@ export class World {
   corners = new T.Group();
   trails: T.Vector3[][] = [];
   trailObjects = new T.Group();
-  mapView = false;
-  pointMap = new PointMap();
+  private sceneView?: View;
+  get mapView() {
+    return this.sceneView !== undefined;
+  }
+  singleScan = false;
+  private scanId = "";
+  private latest = new PointMap();
+  private history = new PointMap();
+  get pointMap() {
+    return this.mapView && this.singleScan ? this.latest : this.history;
+  }
   private beaconRing = ring(1, 0.07, 0, 0xffc13e);
   private night = new T.Color(0x071422);
-  cloud = new T.Points(
-    new T.BufferGeometry(),
-    new T.PointsMaterial({ size: 0.095, color: 0x00ffe0, depthTest: false }),
-  );
   clock = 0;
   view: View = "orbit";
   mode: Mode = "sim";
@@ -205,7 +210,6 @@ export class World {
   readonly pacer = new FramePacer();
   readonly meter = new RateMeter();
   private trailsChanged = false;
-  private cloudChanged = false;
   down = [0, 0];
   observer: ResizeObserver;
   raf = 0;
@@ -345,8 +349,8 @@ export class World {
       this.formationPreview,
       this.corners,
       this.trailObjects,
-      this.cloud,
-      this.pointMap.mesh,
+      this.latest.mesh,
+      this.history.mesh,
       this.beaconRing,
     );
     this.drop.add(
@@ -354,8 +358,8 @@ export class World {
       ring(0.49, 0.055, -1, 0x09eab9),
       ring(0.43, 0.43, -1, 0x01eebe, 0.36),
     );
-    this.cloud.frustumCulled = false;
-    this.cloud.renderOrder = 100;
+    this.latest.mesh.material.size = 4;
+    this.latest.mesh.renderOrder = 100;
     renderer.domElement.addEventListener(
       "pointerdown",
       (e) => (this.down = [e.clientX, e.clientY]),
@@ -798,6 +802,27 @@ export class World {
     this.orbit.update();
     this.dirty = true;
   }
+  setPointView(enabled: boolean) {
+    if (enabled === this.mapView) return;
+    if (enabled) {
+      // Large courses can put all real returns outside the camera. Start
+      // centered on the aircraft while preserving the operator's orbit angle.
+      this.sceneView = this.view;
+      this.orbit.saveState();
+      const offset = this.camera.position.clone().sub(this.orbit.target);
+      offset.clampLength(12, 21);
+      this.orbit.target.copy(this.vehicles[this.selected].position);
+      this.camera.position.copy(this.orbit.target).add(offset);
+      this.view = "follow";
+      this.orbit.update();
+    } else {
+      this.view = this.sceneView!;
+      this.sceneView = undefined;
+      this.orbit.reset();
+    }
+    this.cameraMode(this.view);
+    this.dirty = true;
+  }
   changeView(view: View) {
     this.view = view;
     const target = this.orbit.target;
@@ -832,6 +857,11 @@ export class World {
       target.set(0, 4, 0);
       this.camera.position.set(0, 6, 20);
     }
+    if (this.mapView && view !== "overview" && view !== "follow") {
+      const offset = this.camera.position.clone().sub(target).setLength(21);
+      target.copy(this.vehicles[this.selected].position);
+      this.camera.position.copy(target).add(offset);
+    }
     if (view === "follow") {
       target.copy(this.vehicles[this.selected]?.position ?? new T.Vector3());
       this.camera.position.copy(target).add(new T.Vector3(1.8, 1.8, 3.6));
@@ -849,8 +879,11 @@ export class World {
     const changeTerrain = this.cfg?.terrain !== cfg.terrain;
     const enablePlanning =
       this.cfg?.algorithm !== cfg.algorithm && cfg.algorithm === "beacon";
-    this.pointMap.reset(cfg.drones[0].start);
-    if (changeTerrain || cfg.algorithm !== "beacon") this.mapView = false;
+    this.scanId = "";
+    this.latest.reset(cfg.drones[0].start);
+    this.history.reset(cfg.drones[0].start);
+    if (changeTerrain || !cfg.drones[this.selected]?.sensors.lidar.enabled)
+      this.setPointView(false);
     this.cfg = cfg;
     this.ceiling = cfg.ceiling ?? defaultCeiling;
     if (changeTerrain) {
@@ -1062,14 +1095,19 @@ export class World {
   }
   update(f: Frame) {
     this.frame = f;
-    if (f.beacon) {
-      this.pointMap.append(f.beacon.points, f.beacon.count);
-      this.beaconRing.position
-        .copy(xyz(f.drones[0].position))
-        .add(xyz(f.beacon.relative));
-      this.beaconRing.position.y += 0.035;
-      this.beaconRing.scale.setScalar(f.beacon.radius);
+    const scan = f.scan;
+    if (scan) {
+      const { start } = this.cfg.drones.find((d) => d.id === scan.id)!;
+      if (this.scanId !== scan.id) {
+        this.scanId = scan.id;
+        this.history.reset(start);
+      }
+      const points = launchHits(scan, start);
+      this.latest.reset(start);
+      this.latest.append(points, points.length);
+      if (!f.beacon) this.history.integrate(points);
     }
+    if (f.beacon) this.history.append(f.beacon.points, f.beacon.count);
     this.dirty = true;
     const key = JSON.stringify(f.plan);
     if (key !== this.planKey) {
@@ -1114,7 +1152,6 @@ export class World {
           pts.shift();
       });
     }
-    this.cloudChanged = true;
   }
   // Build GPU geometry only for the latest visible frame. Trail samples are
   // still collected in simulation time, independently of the display limit.
@@ -1128,15 +1165,6 @@ export class World {
           );
       });
       this.trailsChanged = false;
-    }
-    const f = this.frame;
-    if (this.cloudChanged && this.layers.cloud && f?.detail?.points) {
-      this.cloudChanged = false;
-      const origin = xyz(f.detail.origin);
-      this.cloud.geometry.dispose();
-      this.cloud.geometry = new T.BufferGeometry().setFromPoints(
-        f.detail.points.map((p: V) => xyz(p).add(origin)),
-      );
     }
   }
   render() {
@@ -1187,7 +1215,17 @@ export class World {
       });
       shadow.updateProjectionMatrix();
     }
-    const mapping = this.mapView && !!this.frame?.beacon && this.mode === "sim";
+    const mapping = this.mapView && this.mode === "sim";
+    const drone = this.frame?.drones[this.selected];
+    const signal = drone?.mission ?? this.frame?.beacon;
+    const hasScan = drone?.id === this.scanId;
+    if (mapping && drone && signal) {
+      this.beaconRing.position
+        .copy(xyz(drone.position))
+        .add(xyz(signal.relative));
+      this.beaconRing.position.y += 0.035;
+      this.beaconRing.scale.setScalar(signal.radius);
+    }
     this.ceilingLayer.update(
       this.ceiling,
       center,
@@ -1196,14 +1234,15 @@ export class World {
       mapping,
       this.layers.ceiling,
     );
-    this.beaconRing.visible = this.pointMap.mesh.visible = mapping;
+    this.beaconRing.visible = mapping && !!signal;
+    this.history.mesh.visible = mapping && hasScan && !this.singleScan;
+    this.latest.mesh.visible = hasScan && (mapping || this.layers.cloud);
+    this.latest.mesh.material.depthTest = mapping;
     this.route.visible =
       !mapping && (this.mode === "route" || this.layers.paths);
     this.planned.visible = this.mode !== "route" && this.layers.paths;
     this.trailObjects.visible = this.layers.trails;
     this.corners.visible = this.mode === "map";
-    this.cloud.visible =
-      !mapping && this.layers.cloud && !!this.frame?.detail?.points;
     this.marker.visible = this.drop.visible = this.mode !== "map";
     this.marker.position.copy(active.position);
     this.marker.position.y -= 0.37 * spec.modelScale;

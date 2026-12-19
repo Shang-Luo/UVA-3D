@@ -17,9 +17,6 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from backend.main import app as simulator
-from backend.main import stream as view_stream
-
 from .catalog import (
     EXTRA,
     HERE,
@@ -212,14 +209,24 @@ async def session(ws, library, runs):
 
 
 def serve(folder=HERE / "algorithms", runs=HERE / "runs", home=None):
-    folder = Path(folder).resolve()
-    runs = Path(runs).resolve()
+    from backend.main import app as simulator
+    from backend.main import stream as view_stream
+
     app = FastAPI(
         title="AeroSwarm · 验证", docs_url=None, redoc_url=None, openapi_url=None
     )
+    register(app, folder, runs)
+    app.websocket("/ws/view")(view_stream)
+    app.mount("/", home or simulator)
+    return app
+
+
+def register(app, folder=HERE / "algorithms", runs=HERE / "runs"):
+    """Use one model library for the simulator and test mode on either entry point."""
+    folder = Path(folder).resolve()
+    runs = Path(runs).resolve()
     gate = asyncio.Lock()
     library = app.state.models = install(app, folder)
-    app.websocket("/ws/view")(view_stream)
 
     @app.get("/val")
     def redirect():
@@ -295,5 +302,3 @@ def serve(folder=HERE / "algorithms", runs=HERE / "runs", home=None):
             await ws.close()
 
     app.mount("/val", StaticFiles(directory=HERE / "web", html=True))
-    app.mount("/", home or simulator)
-    return app

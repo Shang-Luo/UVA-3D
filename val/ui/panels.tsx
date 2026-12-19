@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import {
   Activity,
   ArrowDownToLine,
@@ -121,6 +121,7 @@ export function Parameters({
 }
 
 export function LeftPanel({
+  guard,
   seconds,
   models,
   model,
@@ -142,6 +143,7 @@ export function LeftPanel({
   close,
   settings,
 }: {
+  guard: ReactNode;
   seconds: number;
   models: Algorithm[];
   model: Algorithm;
@@ -280,6 +282,7 @@ export function LeftPanel({
         {model.error && <small className="bad">{model.error}</small>}
       </div>
       <div className="launch">
+        {guard}
         {busy ? (
           <button className="abort" onClick={stop}>
             <Square fill="currentColor" />

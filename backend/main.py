@@ -145,10 +145,10 @@ def worker(request: HttpRequest):
     )
 
 
-if (ROOT / "val" / "weights.py").is_file():
-    from val.weights import install
+if (ROOT / "val" / "server.py").is_file():
+    from val.server import register
 
-    app.state.models = install(app)
+    register(app)
 
 if (ROOT / "dist").exists():
     app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="client")

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
+  ClipboardCheck,
   AlertTriangle,
   ArrowUpFromLine,
   Box,
@@ -47,6 +48,7 @@ import {
   Orbit,
   LocateFixed,
 } from "lucide-react";
+import { TestMode } from "./test-mode";
 import { useRouteChecks } from "./route-check";
 import { EditHistory, MAX_UNDO } from "./edit-history";
 import { cuboid } from "./container";
@@ -114,6 +116,7 @@ const nav = [
   ["map", "地图编辑", MapIcon],
   ["route", "任务航点", Route],
   ["algo", "算法管理", Code2],
+  ["test", "测试模式", ClipboardCheck],
 ] as const;
 type Event = { text: string; time: string; kind: string };
 function Portrait() {
@@ -727,6 +730,7 @@ function App() {
     if (!w || !cfg) return;
     w.mode = mode;
     w.selected = i;
+    if (mode !== "sim" || !drone?.sensors.lidar.enabled) w.setPointView(false);
     w.selectObjects(mode === "map" ? selection : []);
     if (editingObjects) w.keys.stopPanning();
     w.select = (n) => {
@@ -803,8 +807,8 @@ function App() {
     }
   }, [w, cfg, mode, tool, groundSnap, modelSnap, snap, selection]);
   useEffect(() => {
-    client.watch(drone?.id ?? "", sensor || (layers?.cloud ? "lidar" : ""));
-  }, [i, sensor, layers?.cloud, cfg]);
+    client.watch(drone?.id ?? "", sensor);
+  }, [i, sensor, cfg]);
   useEffect(() => {
     const editKey = (e: KeyboardEvent) => {
       if (
@@ -858,6 +862,7 @@ function App() {
       }
     };
     const key = (e: KeyboardEvent) => {
+      if (modal === "test") return;
       if (e.key === "Escape") {
         if (mode !== "sim" && !modal && !menu && !side) {
           if (mode === "map") selectObstacle(-1);
@@ -950,8 +955,10 @@ function App() {
               : "运行中";
   return (
     <div
+      inert={modal === "test"}
       className={"app " + (full ? "full " : "") + (side ? "show-" + side : "")}
     >
+      {modal === "test" && <TestMode client={client} close={close} />}
       <header className="top">
         <div className="brand">
           <img width="36" src="/mark.svg" />
@@ -962,7 +969,14 @@ function App() {
             <button
               key={m}
               className={mode === m ? "active" : ""}
-              onClick={() => (m === "algo" ? open("algo") : go(m))}
+              onClick={() => {
+                if (m === "test") {
+                  client.pause();
+                  setMenu("");
+                  open("test");
+                } else if (m === "algo") open("algo");
+                else go(m);
+              }}
             >
               <Icon />
               {title}
@@ -1113,27 +1127,29 @@ function App() {
                       </span>
                     ))}
                   </div>
-                  {frame.beacon && (
-                    <div className="split">
-                      <span>
-                        雷达点云 · {frame.beacon.count.toLocaleString()}
-                      </span>
-                      <button
-                        title="导出点云 PLY"
-                        onClick={() =>
-                          download(
-                            new Blob([w.pointMap.ply()], {
-                              type: "application/octet-stream",
-                            }),
-                            "lidar-" + frame.tick + ".ply",
-                          )
-                        }
-                      >
-                        <Download /> PLY
-                      </button>
-                    </div>
-                  )}
                 </section>
+              )}
+              {drone.sensors.lidar.enabled && (
+                <div className="split scanStats">
+                  <span>
+                    {w.mapView && w.singleScan ? "单帧" : "累计"}点云 ·{" "}
+                    {w.pointMap.count.toLocaleString()} 点
+                  </span>
+                  <button
+                    title="导出点云 PLY"
+                    disabled={!w.pointMap.count}
+                    onClick={() =>
+                      download(
+                        new Blob([w.pointMap.ply()], {
+                          type: "application/octet-stream",
+                        }),
+                        "lidar-" + frame.tick + ".ply",
+                      )
+                    }
+                  >
+                    <Download /> PLY
+                  </button>
+                </div>
               )}
               <section className="events">
                 <div className="split">
@@ -1397,7 +1413,7 @@ function App() {
                   <button onClick={() => go("sim")}>完成</button>
                 </div>
               )}
-              {frame.beacon && mode === "sim" && (
+              {mode === "sim" && (
                 <div
                   className="viewSwitch hud"
                   role="group"
@@ -1407,16 +1423,45 @@ function App() {
                     <button
                       key={String(on)}
                       aria-pressed={w.mapView === on}
+                      title={
+                        on && !drone.sensors.lidar.enabled
+                          ? "请先启用 3D 激光雷达"
+                          : undefined
+                      }
                       onClick={() => {
-                        w.mapView = on;
-                        w.dirty = true;
+                        if (on && !drone.sensors.lidar.enabled) {
+                          show("请先启用该无人机的 3D 激光雷达");
+                          return;
+                        }
+                        w.setPointView(on);
                         rerender((v) => v + 1);
                       }}
                     >
                       {on ? <Scan /> : <Box />}
-                      {on ? "点云地图" : "仿真场景"}
+                      {on ? "点云视图" : "仿真场景"}
                     </button>
                   ))}
+                  {w.mapView && (
+                    <div
+                      className="scanSwitch"
+                      role="group"
+                      aria-label="点云范围"
+                    >
+                      {[true, false].map((single) => (
+                        <button
+                          key={String(single)}
+                          aria-pressed={w.singleScan === single}
+                          onClick={() => {
+                            w.singleScan = single;
+                            w.dirty = true;
+                            rerender((v) => v + 1);
+                          }}
+                        >
+                          {single ? "单帧" : "累计"}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
               {frame.blocked && mode === "sim" && (

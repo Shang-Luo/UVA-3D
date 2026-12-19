@@ -25,7 +25,7 @@
 .validation .instrument {
   grid-column: 3;
 }
-.validation .lab-head .guard {
+.validation .guard {
   font-weight: 500;
   color: #c3ced9;
   gap: 8px;
@@ -172,6 +172,14 @@
   border-radius: 8px;
   width: 100%;
   justify-content: flex-start;
+}
+.validation .launch .guard {
+  padding: 0 2px;
+  margin: -3px 0 9px;
+  min-height: 28px;
+}
+.validation .launch .guard[aria-checked="true"] span {
+  color: var(--green);
 }
 .validation .launch .plain-button {
   margin-top: 8px;
@@ -789,4 +797,16 @@
   line-height: 16px;
   color: #a5bbca;
   overflow-wrap: anywhere;
+}
+.validation .back-sim {
+  color: #c0cdd9;
+  gap: 6px;
+}
+@media (max-width: 600px) {
+  .validation .back-sim {
+    padding: 0 6px;
+  }
+  .validation .back-sim span {
+    display: none;
+  }
 }

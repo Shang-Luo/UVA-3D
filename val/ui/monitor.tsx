@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  ArrowLeft,
   ArrowUpRight,
   Box,
   ChartNoAxesCombined,
@@ -30,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { type Scene, type View } from "../../src/types";
+import type { TestLaunch } from "../../src/test-mode";
 import { restoreScene } from "../../src/client";
 import { importCheckpoint } from "../../src/checkpoints";
 import {
@@ -95,16 +97,59 @@ function storageKey(m: Algorithm, s: Settings) {
     Number(s.safety),
   ].join(".");
 }
-function App({ initial }: { initial: Catalog }) {
+const embedded =
+  window.parent !== window &&
+  new URLSearchParams(location.search).get("from") === "sim";
+function leave() {
+  window.parent.postMessage("val:close", location.origin);
+}
+function receiveLaunch(): Promise<TestLaunch> {
+  if (!embedded) return Promise.resolve({});
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      window.removeEventListener("message", receive);
+      reject(Error("没有收到仿真页面的算法信息，请返回后重试"));
+    }, 8000);
+    function receive(event: MessageEvent) {
+      if (
+        event.origin !== location.origin ||
+        event.source !== window.parent ||
+        event.data?.type !== "val:init"
+      )
+        return;
+      window.clearTimeout(timer);
+      window.removeEventListener("message", receive);
+      resolve(event.data.launch);
+    }
+    window.addEventListener("message", receive);
+    window.parent.postMessage("val:ready", location.origin);
+  });
+}
+type BrowserEntry = Awaited<ReturnType<typeof browserAlgorithm>>;
+
+function App({
+  initial,
+  launch,
+  entry,
+}: {
+  initial: Catalog;
+  launch: TestLaunch;
+  entry?: BrowserEntry;
+}) {
   const [catalog, setCatalog] = useState(initial);
-  const [local, setLocal] =
-    useState<Awaited<ReturnType<typeof browserAlgorithm>>>();
+  const [local, setLocal] = useState(entry);
   const [model, setModel] = useState(
     () =>
-      initial.algorithms.find((a) => a.id === read("val.algorithm", "")) ??
+      entry?.algorithm ??
+      initial.algorithms.find(
+        (a) => a.id === (launch.checkpoint?.id ?? read("val.algorithm", "")),
+      ) ??
       initial.algorithms.find((a) => !a.error)!,
   );
-  const [opt, setOpt] = useState(() => read("val.options", defaults));
+  const [opt, setOpt] = useState(() => {
+    const saved = read("val.options", defaults);
+    return { ...saved, safety: launch.safety ?? saved.safety };
+  });
   const groups = scenarios(catalog, model, opt);
   const total = groups.filter((g) => !g.extra).reduce((n, g) => n + g.count, 0);
   const [selected, setSelected] = useState(() => read("val.scene", "forest"));
@@ -118,7 +163,9 @@ function App({ initial }: { initial: Catalog }) {
   const [progress, setProgress] = useState<Progress>();
   const busy = progress?.status === "启动中" || progress?.status === "验证中";
   const cancel = useRef<() => void>(undefined);
-  const [left, setLeft] = useState(() => !mobile() && read("val.left", true));
+  const [left, setLeft] = useState(
+    () => !mobile() && (embedded || read("val.left", true)),
+  );
   const [right, setRight] = useState(
     () => !mobile() && read("val.right", true),
   );
@@ -467,6 +514,21 @@ function App({ initial }: { initial: Catalog }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  const guard = (
+    <button
+      className="guard"
+      role="switch"
+      aria-checked={opt.safety}
+      aria-label="程序干预"
+      disabled={locked}
+      onClick={() => change(model, { ...opt, safety: !opt.safety })}
+      title="控制传感器避障刹车。切换后单独记录结果，平台物理规则保持生效。"
+    >
+      {opt.safety ? <ShieldCheck /> : <ShieldOff />}程序干预
+      {left && <span>{opt.safety ? "已开启" : "已关闭"}</span>}
+      <i />
+    </button>
+  );
   return (
     <div
       onDragOver={(e) => {
@@ -501,28 +563,30 @@ function App({ initial }: { initial: Catalog }) {
           <img src="/mark.svg" alt="" width={32} />
           <span>AeroSwarm</span>
         </div>
-        <h1>算法验证</h1>
+        <h1>测试模式</h1>
         <div className="engine">
           <b />
           {importing ? "正在导入模型" : busy ? "验证中" : "服务就绪"}
         </div>
         <div className="actions-lab">
-          <a className="to-app" target="_blank" rel="noopener" href="/">
-            仿真平台
-            <ArrowUpRight />
-          </a>
-          <button
-            className="guard"
-            role="switch"
-            aria-checked={opt.safety}
-            aria-label="程序干预"
-            disabled={locked}
-            onClick={() => change(model, { ...opt, safety: !opt.safety })}
-            title="控制传感器避障刹车。切换后单独记录结果，平台物理规则保持生效。"
-          >
-            {opt.safety ? <ShieldCheck /> : <ShieldOff />}程序干预
-            <i />
-          </button>
+          {embedded ? (
+            <button
+              className="back-sim"
+              onClick={leave}
+              disabled={locked}
+              aria-label="返回仿真"
+              title={busy ? "请先停止验证或等待本批完成" : "返回仿真"}
+            >
+              <ArrowLeft />
+              <span>返回仿真</span>
+            </button>
+          ) : (
+            <a className="to-app" target="_blank" rel="noopener" href="/">
+              仿真平台
+              <ArrowUpRight />
+            </a>
+          )}
+          {!left && guard}
           <button
             className="plain-button"
             aria-label="验证报告"
@@ -555,6 +619,7 @@ function App({ initial }: { initial: Catalog }) {
         )}
         <LeftPanel
           key={panelKey}
+          guard={left && guard}
           seconds={opt.seconds}
           models={
             local
@@ -701,26 +766,30 @@ function App({ initial }: { initial: Catalog }) {
             >
               {full ? <Minimize /> : <Maximize />}
             </button>
-            {flight && (
-              <div className="glass cloud-mode">
-                <button
-                  aria-pressed={cloud === "scene"}
-                  onClick={() => setCloud("scene")}
-                >
-                  <Box />
-                  场景
-                </button>
-                <button
-                  aria-pressed={cloud !== "scene"}
-                  onClick={() => {
-                    if (cloud === "scene") setCloud("history");
-                  }}
-                >
-                  <Scan />
-                  点云视图
-                </button>
-              </div>
-            )}
+            <div className="glass cloud-mode">
+              <button
+                aria-pressed={!flight || cloud === "scene"}
+                onClick={() => setCloud("scene")}
+              >
+                <Box />
+                场景
+              </button>
+              <button
+                disabled={!flight}
+                title={
+                  flight
+                    ? "查看所选回合的激光雷达数据"
+                    : "完成验证并选择回合后查看点云"
+                }
+                aria-pressed={!!flight && cloud !== "scene"}
+                onClick={() => {
+                  if (cloud === "scene") setCloud("history");
+                }}
+              >
+                <Scan />
+                点云视图
+              </button>
+            </div>
             {cloud !== "scene" && input && (
               <>
                 <div className="glass cloud-switch">
@@ -919,13 +988,32 @@ function App({ initial }: { initial: Catalog }) {
   );
 }
 const root = createRoot(document.getElementById("root")!);
-get<Catalog>("./api/catalog")
-  .then((initial) => root.render(<App initial={initial} />))
+Promise.all([get<Catalog>("./api/catalog"), receiveLaunch()])
+  .then(async ([initial, launch]) => {
+    const { checkpoint, file } = launch;
+    if (
+      checkpoint &&
+      !initial.algorithms.some(
+        (a) => a.id === checkpoint.id && a.sha256 === checkpoint.sha256,
+      )
+    ) {
+      // Do not silently test a different algorithm after a service restart.
+      initial.algorithms = [
+        { ...checkpoint, error: "当前模型已失效，请重新导入 .pt 文件" },
+        ...initial.algorithms.filter((a) => a.id !== checkpoint.id),
+      ];
+    }
+    const entry = file
+      ? await browserAlgorithm(new File([file.code], file.name))
+      : undefined;
+    root.render(<App initial={initial} launch={launch} entry={entry} />);
+  })
   .catch((e) =>
     root.render(
       <div className="load-message">
         验证服务不可用 · {msg(e)}
         <button onClick={() => location.reload()}>重试</button>
+        {embedded && <button onClick={leave}>返回仿真</button>}
       </div>,
     ),
   );

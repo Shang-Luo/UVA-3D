@@ -92,13 +92,13 @@ export class Replay {
     if (!this.flight) return;
     const w = this.world;
     this.mode = mode;
-    w.mapView = mode !== "scene";
+    if (mode !== "scene") w.selected = 0;
+    w.setPointView(mode !== "scene");
     if (w.mapView) {
       if (!this.scan) {
         this.scan = new RecordedCloud(this.flight, w.renderer.getPixelRatio());
         w.scene.add(this.scan);
       }
-      w.selected = 0;
     }
     w.vehicles.forEach((v, i) => (v.visible = !w.mapView || i === 0));
     w.setLayer("shadows", !w.mapView);
@@ -158,7 +158,7 @@ export class Replay {
     const w = this.world,
       scene = this.scene;
     w.changeView(view);
-    if (view === "follow") return;
+    if (view === "follow" || w.mapView) return;
     const points = [
       xyz(scene.drones[0].start),
       ...scene.waypoints.map((p) => xyz(waypoint(p).position)),

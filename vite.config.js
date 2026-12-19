@@ -14,6 +14,7 @@ export default defineConfig({
     proxy: {
       "/algorithm.js": "http://localhost:3000",
       "/api": "http://localhost:3000",
+      "/val": { target: "http://localhost:3000", ws: true },
       "/ws": { target: "ws://localhost:3000", ws: true },
     },
   },

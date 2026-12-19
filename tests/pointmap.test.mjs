@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PointMap } from "../src/pointmap.ts";
+import { launchHits, PointMap } from "../src/pointmap.ts";
 import { waypoint } from "../src/types.ts";
 
 test("the Three.js overlay and PLY agree on launch-relative ENU", () => {
@@ -64,4 +64,42 @@ test("legacy coordinates become mid-flight beacons without changing landing type
   });
   const pad = { kind: "land", position: [1, 3, 0], radius: 2.5 };
   assert.deepEqual(waypoint(pad), pad);
+});
+
+test("spectator scans use the sensor at acquisition and deduplicate only history", () => {
+  const map = new PointMap();
+  const start = [11, -6, 3];
+  map.reset(start);
+  const points = launchHits(
+    {
+      origin: [12, -4, 3.13],
+      points: [
+        [0, 0, -3.13],
+        [0.01, 0, -3.13],
+        [1, 0, 0],
+      ],
+    },
+    start,
+  );
+  assert.deepEqual(points[0], [1, 2, -3]);
+  assert.equal(points.length, 3);
+  map.integrate(points);
+  map.integrate(points);
+  assert.equal(map.count, 2);
+  assert.match(map.ply(), /2.0000 2.0000 0.1300/);
+  map.reset(start);
+  map.integrate(points);
+  assert.equal(map.count, 2);
+});
+
+test("custom scans evict old voxels and can later revisit them", () => {
+  const map = new PointMap();
+  for (let i = 0; i < 81; i++)
+    map.integrate(Array.from({ length: 500 }, (_, k) => [i, k, 1]));
+  assert.equal(map.count, 35000);
+  map.integrate([
+    [0, 0, 1],
+    [80, 1, 1],
+  ]);
+  assert.equal(map.count, 35001);
 });
