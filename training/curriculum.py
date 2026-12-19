@@ -29,6 +29,16 @@ def make_engine(stage: str, seed: int, scene: Scene | None = None) -> Engine:
             )
         return engine
 
+    cfg, goals = course(stage, seed)
+    engine = Engine(cfg)
+    cfg.waypoints = [goals[0]]
+    engine.missions = [Mission([goal], False, cfg.ceiling.limit) for goal in goals]
+    engine.update_missions()
+    return engine
+
+
+def course(stage: str, seed: int) -> tuple[Scene, list[Waypoint]]:
+    """Generate a layout without creating a simulator or sampling any sensors."""
     if stage not in STAGES:
         raise ValueError(f"未知课程 {stage!r}")
     rng = np.random.default_rng(seed)
@@ -113,8 +123,4 @@ def make_engine(stage: str, seed: int, scene: Scene | None = None) -> Engine:
         algorithm="custom",
         loop=False,
     )
-    engine = Engine(cfg)
-    cfg.waypoints = [goals[0]]
-    engine.missions = [Mission([goal], False, cfg.ceiling.limit) for goal in goals]
-    engine.update_missions()
-    return engine
+    return cfg, goals

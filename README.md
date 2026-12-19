@@ -1,5 +1,20 @@
 # AeroSwarm 无人机集群仿真平台
 
+## val 分支 · 验证自己的 Python 算法
+
+[下载 val 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/val.zip) · [运行说明、接口与示例](val/README.md)
+
+解压后进入项目根目录，使用 Python 3.11 或 3.12 执行以下命令。将最后的文件路径换成自己的 `step(state)` 脚本即可。
+
+```bash
+python -m pip install -r requirements.txt
+python -m val val/example.py
+```
+
+打开 [算法验证页](http://127.0.0.1:3012/val/)，选择「全部验证」或「验证当前场景」。也可直接执行 `python -m val`，从网页导入 .py 或在 `val/algorithms/` 中放入本机可信脚本。内置界面已编译。仅验证 Python 脚本无需安装 PyTorch 或 Node.js。
+
+## 仿真平台
+
 适用于集群算法、队形、感知数据接口和航线的桌面实验。FastAPI + NumPy 负责时间推进、运动、碰撞和采样。React + TypeScript + Three.js 负责编辑与渲染。WebSocket 的每个连接拥有独立仿真。单文件算法通过本地打包的 Pyodide 在浏览器 Worker 内执行。
 
 算法管理只提供 **单机信标导航** 和 **自定义 Python 算法**。直接体验可加载 [极限障碍长廊](#极限障碍长廊)。编写控制器请看 [Python 接口说明](docs/algorithm-api.md) 与 [可导入的航点示例](examples/waypoint.py)。

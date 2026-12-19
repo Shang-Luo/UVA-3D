@@ -110,9 +110,13 @@ def _clearance(points, peers):
 
 def enforce(action, observation: Observation, previous):
     """Return nominal ENU, safe ENU, intervention reason, and observed clearance."""
-    obs = observation
+    command = _nominal(action, observation, np.asarray(previous, dtype=np.float32))
+    return protect(command, observation)
+
+
+def protect(command, obs: Observation):
+    """Apply the sensor brake to an already bounded ENU command in m/s."""
     ego = obs.features["ego"]
-    command = _nominal(action, obs, np.asarray(previous, dtype=np.float32))
     zero = np.zeros(3, dtype=np.float32)
     clearance = _clearance(obs.points, obs.peers)
     if not ego[28] or obs.lidar_corrupt or not ego[25] or not ego[26]:

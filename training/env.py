@@ -165,6 +165,10 @@ class Env:
             [m.target + int(m.done) for m in self.engine.missions[: self.n]]
         )
 
+    def _resolve(self, index, action):
+        """Apply the training controller. Replay experiments may override this hook."""
+        return enforce(action, self.states[index], self.previous[index])
+
     def step(self, actions):
         if self._finished:
             raise RuntimeError("开始下一回合前请调用 reset(seed)")
@@ -179,8 +183,8 @@ class Env:
         clearance = np.full(self.n, np.inf, dtype=np.float32)
         for i in range(self.n):
             if valid[i]:
-                command[i], executed[i], reasons[i], clearance[i] = enforce(
-                    actions[i], before[i], previous[i]
+                command[i], executed[i], reasons[i], clearance[i] = self._resolve(
+                    i, actions[i]
                 )
             else:
                 # Automatic descent, touchdown and lift-off are platform commands.

@@ -1,0 +1,887 @@
+import { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowUpRight,
+  Box,
+  ChartNoAxesCombined,
+  ChevronLeft,
+  ChevronRight,
+  CirclePause,
+  Download,
+  FileJson2,
+  Focus,
+  Layers,
+  LoaderCircle,
+  LocateFixed,
+  Maximize,
+  Minimize,
+  Minus,
+  Orbit,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  Radar,
+  Scan,
+  ShieldCheck,
+  ShieldOff,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
+import { type Scene, type View } from "../../src/types";
+import { restoreScene } from "../../src/client";
+import {
+  type Algorithm,
+  type Catalog,
+  type Flight,
+  type Job,
+  type Progress,
+  type RecordRow,
+  type Results,
+  type Scenario,
+  type Settings,
+  get,
+  locate,
+  outcome,
+  pad,
+  scenarios,
+} from "./data";
+import { Replay } from "./flight";
+import { sourceIndex, type CloudMode } from "./cloud";
+import { browserAlgorithm, run } from "./runner";
+import { icons, LeftPanel, Parameters, Report, Summary } from "./panels";
+import { Details, Modal, Telemetry, Timeline } from "./telemetry";
+import "../../src/style.css";
+import "./screen.css";
+import "./validation.css";
+
+const views = [
+  ["orbit", "自由视角", Orbit],
+  ["top", "俯视", Layers],
+  ["follow", "跟随", LocateFixed],
+] as const;
+const mobile = () => window.innerWidth <= 1000;
+const defaults: Settings = {
+  safety: true,
+  seed: 9000000,
+  count: 20,
+  seconds: 60,
+};
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+function read<T>(key: string, fallback: T): T {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function remember(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* Quota does not prevent live replay. */
+  }
+}
+function storageKey(m: Algorithm, s: Settings) {
+  return [
+    "val.v1",
+    m.id,
+    m.sha256,
+    s.count,
+    s.seed,
+    s.seconds,
+    Number(s.safety),
+  ].join(".");
+}
+function App({ initial }: { initial: Catalog }) {
+  const [catalog, setCatalog] = useState(initial);
+  const [local, setLocal] =
+    useState<Awaited<ReturnType<typeof browserAlgorithm>>>();
+  const [model, setModel] = useState(
+    () =>
+      initial.algorithms.find((a) => a.id === read("val.algorithm", "")) ??
+      initial.algorithms.find((a) => !a.error)!,
+  );
+  const [opt, setOpt] = useState(() => read("val.options", defaults));
+  const groups = scenarios(catalog, model, opt);
+  const total = groups.filter((g) => !g.extra).reduce((n, g) => n + g.count, 0);
+  const [selected, setSelected] = useState(() => read("val.scene", "forest"));
+  const group = groups.find((g) => g.id === selected) ?? groups[0];
+  const [results, setResults] = useState(() =>
+    read<Results>(storageKey(model, opt), {}),
+  );
+  const [index, setIndex] = useState(0);
+  const rows = results[group.id] ?? [];
+  const row = rows[index] ?? rows[0];
+  const [progress, setProgress] = useState<Progress>();
+  const busy = progress?.status === "启动中" || progress?.status === "验证中";
+  const cancel = useRef<() => void>(undefined);
+  const [left, setLeft] = useState(() => !mobile() && read("val.left", true));
+  const [right, setRight] = useState(
+    () => !mobile() && read("val.right", true),
+  );
+  const [full, setFull] = useState(false);
+  const [popup, setPopup] = useState<"report" | "details" | "settings" | null>(
+    null,
+  );
+  const [dragging, setDragging] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [scene, setScene] = useState<Scene>();
+  const [flight, setFlight] = useState<Flight>();
+  const [custom, setCustom] = useState<Scene>();
+  const [cloud, setCloud] = useState<CloudMode>("scene");
+  const [view, setView] = useState<View>("orbit");
+  const [speedup, setSpeed] = useState(1);
+  const [at, setAt] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const clock = useRef(0);
+  const player = useRef<Replay>(undefined);
+  const host = useRef<HTMLDivElement>(null);
+  const [panelKey, resetPanel] = useState(0);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const script = flight?.algorithm.kind !== "pt";
+  const Icon = icons[group.id] ?? Box;
+  const frame = flight && flight.frames[locate(flight.frames, at)];
+  const input = flight && flight.frames[sourceIndex(locate(flight.frames, at))];
+  const activeProgress = progress && groups.find((g) => g.id === progress.case);
+
+  function choose(g: Scenario, r?: RecordRow) {
+    setError("");
+    setPlaying(false);
+    setPopup(null);
+    setSelected(g.id);
+    remember("val.scene", g.id);
+    setIndex(r ? (results[g.id] ?? []).indexOf(r) : 0);
+    if (mobile() && r) setLeft(false);
+  }
+  function change(a: Algorithm, s: Settings) {
+    if (busy) return;
+    setError("");
+    setModel(a);
+    setOpt(s);
+    setProgress(undefined);
+    setPlaying(false);
+    remember("val.algorithm", a.id);
+    remember("val.options", s);
+    setResults(read<Results>(storageKey(a, s), {}));
+    setIndex(0);
+    if (selected === "validation" && !a.validation) setSelected("forest");
+  }
+  async function refresh() {
+    try {
+      const next = await get<Catalog>("./api/catalog");
+      setCatalog(next);
+      const pick =
+        next.algorithms.find((a) => a.id === model.id) ??
+        next.algorithms.find((a) => a.name === model.name) ??
+        next.algorithms.find((a) => !a.error)!;
+      change(pick, opt);
+    } catch (e) {
+      setError(msg(e));
+    }
+  }
+  async function loadFile(file: File) {
+    try {
+      const entry = await browserAlgorithm(file);
+      setLocal(entry);
+      change(entry.algorithm, opt);
+    } catch (e) {
+      setError(msg(e));
+    }
+  }
+  function adjust(side: "left" | "right") {
+    const v = side === "left" ? !left : !right;
+    if (side === "left") {
+      setLeft(v);
+      if (mobile()) setRight(false);
+    } else {
+      setRight(v);
+      if (mobile()) setLeft(false);
+    }
+    if (!mobile()) remember("val." + side, v);
+  }
+  function start(scope: string) {
+    if (busy || cancel.current || model.error) return;
+    const all = scope === "all";
+    const target = all ? groups[0] : group;
+    const customScene =
+      custom ?? read<Scene | undefined>("aero-scene", undefined);
+    if (scope === "editor" && !customScene) {
+      setError("请先载入场景 JSON，或在仿真平台应用一张单机地图。");
+      return;
+    }
+    const job: Job = { ...opt, scope, algorithm: model.id };
+    if (model.kind === "browser") job.browser_name = model.name;
+    if (scope === "editor" && customScene) {
+      try {
+        job.scene = restoreScene(customScene);
+      } catch (e) {
+        setError(msg(e));
+        return;
+      }
+    }
+    setError("");
+    setPlaying(false);
+    setPopup(null);
+    setProgress({
+      scope,
+      done: 0,
+      total: all ? total : group.count,
+      case: target.id,
+      seed: target.seed,
+      time: 0,
+      status: "启动中",
+    });
+    if (mobile()) setLeft(false);
+    cancel.current = run(
+      job,
+      model.kind === "browser" ? local?.code : undefined,
+      {
+        start: () => {
+          setResults((old) =>
+            Object.fromEntries(
+              Object.entries(old).filter(([key]) =>
+                all ? catalog.extra[key] : key !== scope,
+              ),
+            ),
+          );
+          setSelected(target.id);
+          remember("val.scene", target.id);
+          setIndex(0);
+          resetPanel((v) => v + 1);
+        },
+        progress: ({ case: caseId, done, total, seed, time }) =>
+          setProgress({
+            case: caseId,
+            scope,
+            done,
+            total,
+            seed,
+            time,
+            status: "验证中",
+          }),
+        result: (r) => {
+          setResults((old) => ({
+            ...old,
+            [r.case]: [...(old[r.case] ?? []), r],
+          }));
+          setProgress((p) => p && { ...p, done: r.index + 1, time: 0 });
+        },
+        end: (status, err) => {
+          cancel.current = undefined;
+          setProgress((p) => p && { ...p, status });
+          if (err) setError(err);
+        },
+      },
+    );
+  }
+  function seek(time: number) {
+    clock.current = Math.max(0, Math.min(flight?.stats.time ?? 0, time));
+    setAt(clock.current);
+    setPlaying(false);
+  }
+  function toggle() {
+    if (!flight || loading) return;
+    if (at >= flight.stats.time) seek(0);
+    setPlaying(!playing);
+  }
+  function dialog(type: typeof popup) {
+    setPlaying(false);
+    setPopup(type);
+  }
+  useEffect(() => () => cancel.current?.(), []);
+  useEffect(() => {
+    remember(storageKey(model, opt), results);
+  }, [model, opt, results]);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width:1000px)");
+    function switchLayout() {
+      setLeft(!media.matches && read("val.left", true));
+      setRight(!media.matches && read("val.right", true));
+    }
+    media.addEventListener("change", switchLayout);
+    return () => media.removeEventListener("change", switchLayout);
+  }, []);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setPlaying(false);
+    setFlight(undefined);
+    setScene(undefined);
+    setLoading(true);
+    setPopup((p) => (p === "details" ? null : p));
+    clock.current = 0;
+    setAt(0);
+    async function load() {
+      if (row) {
+        const trace = await get<Flight>(
+          "./api/run/" + row.run + "/" + row.index + ".json",
+          ctrl.signal,
+        );
+        if (ctrl.signal.aborted) return;
+        if (
+          trace.algorithm.sha256 !== model.sha256 ||
+          trace.safety !== opt.safety ||
+          trace.stats.seed !== row.seed ||
+          trace.stats.case !== row.case
+        )
+          throw Error("回放与当前验证条件不匹配");
+        const t = trace.stats.time * 0.5;
+        setScene(trace.scene);
+        setFlight(trace);
+        clock.current = t;
+        setAt(t);
+      } else if (group.id === "editor") {
+        const raw = custom ?? read<Scene | undefined>("aero-scene", undefined);
+        if (raw && raw.drones?.length === 1 && raw.waypoints?.length)
+          setScene(restoreScene(raw));
+      } else {
+        const preset = await get<Scene>(
+          "./api/preview/" + group.course + "?seed=" + group.seed,
+          ctrl.signal,
+        );
+        if (!ctrl.signal.aborted) setScene(preset);
+      }
+    }
+    load()
+      .catch((e) => {
+        if (!ctrl.signal.aborted) setError(msg(e));
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
+  }, [
+    group.course,
+    group.id,
+    group.seed,
+    row,
+    model.sha256,
+    opt.safety,
+    custom,
+  ]);
+  useEffect(() => {
+    if (!host.current || !scene) return;
+    try {
+      player.current = new Replay(
+        host.current,
+        scene,
+        group.id,
+        flight,
+        setView,
+      );
+      player.current.seek(clock.current);
+    } catch (e) {
+      setError("无法显示三维场景，请检查 WebGL 2 支持。");
+      console.error(e);
+    }
+    return () => {
+      player.current?.dispose();
+      player.current = undefined;
+    };
+  }, [flight, scene]);
+  useEffect(() => {
+    player.current?.setCloud(cloud);
+  }, [cloud, flight]);
+  useEffect(() => {
+    player.current?.seek(at);
+  }, [at]);
+  useEffect(() => {
+    if (!playing || !flight) return;
+    let last = performance.now(),
+      id = 0;
+    const tick = (now: number) => {
+      const t = Math.min(
+        flight.stats.time,
+        clock.current + Math.min(0.35, (now - last) / 1000) * speedup,
+      );
+      last = now;
+      clock.current = t;
+      setAt(t);
+      if (t >= flight.stats.time) {
+        setPlaying(false);
+        return;
+      }
+      id = requestAnimationFrame(tick);
+    };
+    id = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(id);
+  }, [playing, flight, speedup]);
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (
+        popup ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.metaKey ||
+        (e.target as HTMLElement)?.matches("button,select,input,textarea")
+      )
+        return;
+      if (e.code === "Escape") {
+        setFull(false);
+        if (mobile()) {
+          setLeft(false);
+          setRight(false);
+        }
+      }
+      if (e.code === "Space") {
+        e.preventDefault();
+        toggle();
+      }
+      if (e.code === "ArrowLeft" || e.code === "ArrowRight")
+        seek(clock.current + (e.code === "ArrowLeft" ? -1 : 1));
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  return (
+    <div
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        if (!busy) setDragging(true);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        if (!busy && e.dataTransfer.files.length)
+          loadFile(e.dataTransfer.files[0]);
+      }}
+      onDragLeave={(e) => {
+        if (!e.relatedTarget) setDragging(false);
+      }}
+      className={
+        "lab validation" +
+        (full ? " expanded" : "") +
+        (left ? " left-open" : "") +
+        (right ? " right-open" : "")
+      }
+    >
+      {dragging && <div className="file-drop">松开以导入 .py 算法</div>}
+      <header className="lab-head" inert={!!popup}>
+        <div className="wordmark">
+          <img src="/mark.svg" alt="" width={32} />
+          <span>AeroSwarm</span>
+        </div>
+        <h1>算法验证</h1>
+        <div className="engine">
+          <b />
+          {busy ? "验证中" : "服务就绪"}
+        </div>
+        <div className="actions-lab">
+          <a className="to-app" target="_blank" rel="noopener" href="/">
+            仿真平台
+            <ArrowUpRight />
+          </a>
+          <button
+            className="guard"
+            role="switch"
+            aria-checked={opt.safety}
+            aria-label="程序干预"
+            disabled={busy}
+            onClick={() => change(model, { ...opt, safety: !opt.safety })}
+            title="控制传感器避障刹车。切换后单独记录结果，平台物理规则保持生效。"
+          >
+            {opt.safety ? <ShieldCheck /> : <ShieldOff />}程序干预
+            <i />
+          </button>
+          <button
+            className="plain-button"
+            aria-label="验证报告"
+            title="验证报告"
+            onClick={() => dialog("report")}
+          >
+            <ChartNoAxesCombined />
+            <span>验证报告</span>
+          </button>
+          <button
+            className="plain-button ico-dl"
+            onClick={() => dialog("settings")}
+            title="验证设置"
+            aria-label="验证设置"
+          >
+            <SlidersHorizontal />
+          </button>
+        </div>
+      </header>
+      <div className="deck" inert={!!popup}>
+        {(left || right) && (
+          <button
+            className="drawer-mask"
+            aria-label="收起侧栏"
+            onClick={() => {
+              setLeft(false);
+              setRight(false);
+            }}
+          />
+        )}
+        <LeftPanel
+          key={panelKey}
+          seconds={opt.seconds}
+          models={
+            local
+              ? [local.algorithm, ...catalog.algorithms]
+              : catalog.algorithms
+          }
+          {...{ model, refresh, groups, group, results, total, busy, progress }}
+          select={(a) => change(a, opt)}
+          openFile={loadFile}
+          active={row}
+          pick={choose}
+          run={start}
+          stop={() => cancel.current?.()}
+          close={() => setLeft(false)}
+          settings={() => dialog("settings")}
+        />
+        <main className="flight">
+          <div className="flight-head">
+            <button
+              className="collapse"
+              title={left ? "收起左侧栏" : "展开左侧栏"}
+              aria-label={left ? "收起左侧栏" : "展开左侧栏"}
+              aria-expanded={left}
+              onClick={() => adjust("left")}
+            >
+              {left ? <PanelLeftClose /> : <PanelLeftOpen />}
+            </button>
+            <div className="title-lab">
+              <Icon />
+              {group.label}
+            </div>
+            {row ? (
+              <div className="stepper">
+                <button
+                  aria-label="上一局"
+                  disabled={index < 1}
+                  onClick={() => choose(group, rows[index - 1])}
+                >
+                  <ChevronLeft />
+                </button>
+                <label>
+                  {pad(index + 1)} / {group.count}
+                  <select
+                    value={index}
+                    aria-label="切换回合"
+                    onChange={(e) => choose(group, rows[+e.target.value])}
+                  >
+                    {rows.map((r, i) => (
+                      <option key={i} value={i}>
+                        {pad(i + 1)} · {outcome(r)} · {r.seed}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  aria-label="下一局"
+                  disabled={index + 1 >= rows.length}
+                  onClick={() => choose(group, rows[index + 1])}
+                >
+                  <ChevronRight />
+                </button>
+              </div>
+            ) : (
+              <span className="preview-label">场景预览</span>
+            )}
+            <div className="scene-tools">
+              {group.id === "editor" && (
+                <>
+                  <input
+                    ref={fileInput}
+                    hidden
+                    type="file"
+                    accept=".json"
+                    onChange={async (e) => {
+                      try {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const s = restoreScene(JSON.parse(await file.text()));
+                        if (s.drones.length !== 1 || !s.waypoints.length)
+                          throw Error("请使用带航点的单机地图");
+                        setCustom(s);
+                        setError("");
+                        setResults((old) => ({ ...old, editor: [] }));
+                        setIndex(0);
+                      } catch (err) {
+                        setError(msg(err));
+                      }
+                    }}
+                  />
+                  <button
+                    disabled={busy}
+                    onClick={() => fileInput.current?.click()}
+                  >
+                    <FileJson2 />
+                    地图 JSON
+                  </button>
+                </>
+              )}
+              {row && (
+                <a
+                  title="下载本局回放 JSON"
+                  aria-label="下载本局回放"
+                  href={"./api/run/" + row.run + "/" + row.index + ".json"}
+                  download={group.id + "-" + row.seed + ".json"}
+                >
+                  <Download />
+                </a>
+              )}
+              <button
+                className="collapse"
+                title={right ? "收起右侧栏" : "展开右侧栏"}
+                aria-label={right ? "收起右侧栏" : "展开右侧栏"}
+                aria-expanded={right}
+                onClick={() => adjust("right")}
+              >
+                {right ? <PanelRightClose /> : <PanelRightOpen />}
+              </button>
+            </div>
+          </div>
+          <div
+            className={
+              "stage-wrap" + (flight && cloud !== "scene" ? " point-view" : "")
+            }
+          >
+            <div className="viewport3d" ref={host} />
+            <div className="glass cam">
+              {views.map(([name, title, I]) => (
+                <button
+                  key={name}
+                  className={view === name ? "sel" : ""}
+                  onClick={() => player.current?.camera(name)}
+                >
+                  <I />
+                  {title}
+                </button>
+              ))}
+            </div>
+            <button
+              className="glass expand-key"
+              onClick={() => setFull(!full)}
+              title={full ? "退出大图" : "放大视窗"}
+            >
+              {full ? <Minimize /> : <Maximize />}
+            </button>
+            {flight && (
+              <div className="glass cloud-mode">
+                <button
+                  aria-pressed={cloud === "scene"}
+                  onClick={() => setCloud("scene")}
+                >
+                  <Box />
+                  场景
+                </button>
+                <button
+                  aria-pressed={cloud !== "scene"}
+                  onClick={() => {
+                    if (cloud === "scene") setCloud("history");
+                  }}
+                >
+                  <Scan />
+                  点云视图
+                </button>
+              </div>
+            )}
+            {cloud !== "scene" && input && (
+              <>
+                <div className="glass cloud-switch">
+                  <button
+                    aria-pressed={cloud === "live"}
+                    onClick={() => setCloud("live")}
+                  >
+                    单帧
+                  </button>
+                  <button
+                    aria-pressed={cloud === "history"}
+                    onClick={() => setCloud("history")}
+                  >
+                    累计
+                  </button>
+                  <span>
+                    输入 {input.t.toFixed(2)} s · {input.hits} 点
+                  </span>
+                </div>
+                <div className="glass height-scale">
+                  低<i />高
+                </div>
+              </>
+            )}
+            <div className="glass zoomers">
+              <button title="放大" onClick={() => player.current?.zoom(0.8)}>
+                <Plus />
+              </button>
+              <button title="缩小" onClick={() => player.current?.zoom(1.25)}>
+                <Minus />
+              </button>
+              <button
+                title="视角复位"
+                onClick={() => player.current?.camera("orbit")}
+              >
+                <Focus />
+              </button>
+            </div>
+            {flight && frame ? (
+              <div className="glass flight-chip">
+                {playing ? <i /> : <CirclePause />}
+                {playing
+                  ? "回放中"
+                  : at === flight.stats.time
+                    ? "已结束"
+                    : "已暂停"}
+                <span />
+                航点 {pad(frame.target + 1)} /{" "}
+                {pad(flight.scene.waypoints.length)}
+              </div>
+            ) : (
+              scene && (
+                <div className="glass flight-chip">
+                  <Radar /> {group.fixed ? "初始视角" : "种子 " + group.seed}
+                  <span />
+                  {scene.obstacles.length} 个障碍物
+                </div>
+              )
+            )}
+            {loading && <div className="load-message">正在读取场景…</div>}
+            {!scene && !loading && group.id === "editor" && (
+              <div className="load-message empty-map">
+                <button
+                  className="primary"
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <FileJson2 />
+                  载入单机地图 JSON
+                </button>
+              </div>
+            )}
+          </div>
+          {flight ? (
+            <Timeline
+              {...{ flight, at, playing, speedup, setSpeed, seek, toggle }}
+            />
+          ) : (
+            <div className="idle-bar">
+              <div className="idle-icon">
+                {busy ? <LoaderCircle className="spin" /> : <Radar />}
+              </div>
+              <div>
+                <strong>
+                  {busy ? "正在验证 · " + activeProgress?.label : "等待验证"}
+                </strong>
+                <small>
+                  {busy
+                    ? progress.done +
+                      " / " +
+                      progress.total +
+                      " 局 · 本局 " +
+                      progress.time.toFixed(1) +
+                      " s"
+                    : "选择算法后，点击左侧验证按钮开始模拟"}
+                </small>
+              </div>
+              <button
+                className="plain-button"
+                disabled={busy || !!model.error}
+                onClick={() => start(group.id)}
+              >
+                <Scan />
+                验证本场景
+              </button>
+            </div>
+          )}
+        </main>
+        {flight ? (
+          <Telemetry
+            flight={flight}
+            at={at}
+            seek={seek}
+            script={script}
+            details={() => dialog("details")}
+          />
+        ) : (
+          <Summary
+            {...{ group, scene, busy, progress, results, total }}
+            options={opt}
+            change={(s) => change(model, s)}
+            close={() => setRight(false)}
+          />
+        )}
+      </div>
+      <footer className="lab-foot" inert={!!popup}>
+        <span>
+          <Radar />
+          {model.name}
+        </span>
+        <span>物理 200 Hz</span>
+        <span>决策 10 Hz</span>
+        {row && <span>种子 {row.seed}</span>}
+        {busy ? (
+          <span className="global-progress">
+            {activeProgress?.label}　{progress.done} / {progress.total} 局　
+            {progress.time.toFixed(1)} s
+            <button onClick={() => cancel.current?.()}>停止</button>
+          </span>
+        ) : (
+          <span>左键旋转　中键平移　滚轮缩放　空格播放</span>
+        )}
+      </footer>
+      {error && (
+        <div className="val-error" role="alert">
+          <span>{error}</span>
+          <button aria-label="关闭错误" onClick={() => setError("")}>
+            <X />
+          </button>
+        </div>
+      )}
+      {popup === "report" && (
+        <Report
+          {...{ model, groups, results }}
+          options={opt}
+          close={() => setPopup(null)}
+          pick={(g, r) => {
+            choose(g, r);
+            setLeft(true);
+            resetPanel((v) => v + 1);
+            if (mobile()) setRight(false);
+          }}
+        />
+      )}
+      {popup === "details" && flight && (
+        <Details {...{ flight, at, script }} close={() => setPopup(null)} />
+      )}
+      {popup === "settings" && (
+        <Modal title="验证设置" close={() => setPopup(null)}>
+          <div className="pop-body">
+            <Parameters
+              options={opt}
+              busy={busy}
+              change={(s) => change(model, s)}
+            />
+            <p>
+              开启程序干预后，系统可依据雷达和邻机信息减速或刹停。切换干预、算法或参数后分开保存结果。
+            </p>
+            <p>
+              浏览器导入支持 Python 标准库。需要本机依赖时，将可信脚本放入
+              val/algorithms 后刷新算法列表。
+            </p>
+            <div className="pop-actions">
+              <button className="primary" onClick={() => setPopup(null)}>
+                完成
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+const root = createRoot(document.getElementById("root")!);
+get<Catalog>("./api/catalog")
+  .then((initial) => root.render(<App initial={initial} />))
+  .catch((e) =>
+    root.render(
+      <div className="load-message">
+        验证服务不可用 · {msg(e)}
+        <button onClick={() => location.reload()}>重试</button>
+      </div>,
+    ),
+  );
