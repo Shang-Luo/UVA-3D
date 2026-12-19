@@ -157,10 +157,11 @@ export const mounts: Record<string, string> = {
   mag: "机身",
 };
 export type Layer =
-  "labels" | "grid" | "paths" | "trails" | "shadows" | "cloud";
+  "labels" | "grid" | "paths" | "trails" | "shadows" | "cloud" | "ceiling";
 export const layerNames: Record<Layer, string> = {
   labels: "编号标签",
   grid: "地面网格",
+  ceiling: "禁飞高度",
   paths: "任务航线",
   trails: "飞行轨迹",
   shadows: "地面阴影",

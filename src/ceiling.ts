@@ -88,8 +88,9 @@ export class CeilingLayer extends T.Group {
     distance: number,
     editing: boolean,
     mapping: boolean,
+    layerVisible = true,
   ) {
-    this.visible = limit.enabled && !mapping;
+    this.visible = limit.enabled && layerVisible && !mapping;
     if (!this.visible) return;
     this.position.y = limit.height;
     const local = editing && distance < 300;

@@ -404,6 +404,8 @@ function App() {
       /* Keep the in-memory preference. */
     }
   }, [folded]);
+  const w = world.current;
+  const layers = w?.layers;
   const mapScene = mapDraft ?? cfg;
   const ceiling = mapScene?.ceiling ?? defaultCeiling;
   const item = mode === "map" ? mapScene?.obstacles[index] : undefined;
@@ -454,8 +456,9 @@ function App() {
     [view, setView] = useState<Cam>("orbit");
   const placing = mode === "map" && tool !== null;
   const editingObjects = mode === "map" && (placing || selection.length > 0);
-  const showCeilingTool = mode === "map" && ceiling.enabled && !editingObjects;
-  const editingHeight = showCeilingTool && ceilingSelected;
+  const canEditHeight = mode === "map" && ceiling.enabled && !editingObjects;
+  const editingHeight = canEditHeight && ceilingSelected;
+  const showCeilingTool = canEditHeight && layers?.ceiling;
   const gizmo = showCeilingTool ? "ceiling" : toolMode;
   const toggleHeightSnap = () => setHeightSnap((v) => !v);
   function selectCeiling() {
@@ -495,12 +498,10 @@ function App() {
   const scroll = useRef<HTMLDivElement>(null);
   const left = useRef<HTMLElement>(null);
   const [chooseTerrain, setTerrain] = useState<Scene["terrain"]>("canyon");
-  const w = world.current;
   const i = Math.min(selected, (cfg?.drones.length ?? 1) - 1);
   const drone = cfg?.drones[i],
     d = frame?.drones[i];
   const signal = d?.mission ?? frame?.beacon;
-  const layers = w?.layers;
   const lastWaypoint = routeScene?.waypoints.at(-1);
   const lastPosition = lastWaypoint && waypoint(lastWaypoint).position;
   const algo =
@@ -783,8 +784,8 @@ function App() {
     w.dirty = true;
   }, [w, ceiling, showCeilingTool, editingHeight]);
   useEffect(() => {
-    if (editingHeight && cfg?.ceiling?.enabled)
-      w?.frameCeiling(cfg.ceiling.height);
+    if (editingHeight && w?.layers.ceiling && cfg?.ceiling?.enabled)
+      w.frameCeiling(cfg.ceiling.height);
   }, [w, editingHeight, cfg?.ceiling]);
   useEffect(() => {
     if (w && cfg) {
@@ -1331,7 +1332,11 @@ function App() {
                     <Layers />
                   </button>
                   {menu === "layer" && (
-                    <div className="menu end">
+                    <div
+                      className="menu end"
+                      role="group"
+                      aria-label="显示图层"
+                    >
                       {(Object.keys(layerNames) as Layer[]).map((k) => (
                         <div key={k} className="split">
                           {layerNames[k]}
@@ -1364,7 +1369,9 @@ function App() {
                 <div className="editHint hud">
                   {mode === "map"
                     ? editingHeight
-                      ? "拖动 Z 箭头调整禁飞高度"
+                      ? showCeilingTool
+                        ? "拖动 Z 箭头调整禁飞高度"
+                        : "图层已隐藏，限高仍生效"
                       : toolMode === "rotate"
                         ? "拖动圆环旋转" + kinds[item!.kind]
                         : toolMode === "resize"
@@ -1469,7 +1476,9 @@ function App() {
         {loaded &&
           !menu &&
           wheelOpen &&
-          (toolMode || editingObjects || editingHeight) && (
+          (toolMode ||
+            editingObjects ||
+            (editingHeight && showCeilingTool)) && (
             <ToolWheel
               mode={gizmo ?? (placing ? "place" : "object")}
               canResize={item?.kind === "box"}
@@ -1569,6 +1578,7 @@ function App() {
           {loaded && editingHeight && (
             <CeilingDetails
               height={ceiling.height}
+              layerVisible={w.layers.ceiling}
               set={(height) => updateCeiling(true, height)}
               snap={heightSnap}
               toggle={toggleHeightSnap}

@@ -25,16 +25,23 @@ test("height control stays draggable above the camera and in a vertical view", (
   }
 });
 
-test("height overlay follows the scene, never enters the point-cloud view", () => {
+test("height layer can be hidden without changing the ceiling and stays out of the point cloud", () => {
   const layer = new CeilingLayer();
-  const limit = { enabled: true, height: 7.5 };
+  const limit = Object.freeze({ enabled: true, height: 7.5 });
   const target = new Vector3(0, 0, 0);
-  layer.update(limit, target, 16, true, false);
+  layer.update(limit, target, 16, true, false, true);
   assert.equal(layer.position.y, 7.5);
   assert.ok(layer.visible && !layer.surface.material.depthWrite);
-  layer.update(limit, target, 400, false, true);
+  for (const editing of [true, false]) {
+    layer.update(limit, target, 16, editing, false, false);
+    assert.equal(layer.visible, false);
+    layer.update(limit, target, 16, editing, false, true);
+    assert.equal(layer.visible, true);
+    assert.equal(layer.position.y, 7.5);
+  }
+  layer.update(limit, target, 400, false, true, true);
   assert.equal(layer.visible, false);
-  layer.update({ ...limit, enabled: false }, target, 25, true, false);
+  layer.update({ ...limit, enabled: false }, target, 25, true, false, true);
   assert.equal(layer.visible, false);
 });
 const handle = { angle: 0, scale: 10, depthRate: 0, segment: "full" };

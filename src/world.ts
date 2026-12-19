@@ -175,6 +175,7 @@ export class World {
   mode: Mode = "sim";
   layers: Record<Layer, boolean> = {
     grid: true,
+    ceiling: true,
     labels: true,
     trails: true,
     paths: false,
@@ -1193,6 +1194,7 @@ export class World {
       distance,
       this.mode === "map",
       mapping,
+      this.layers.ceiling,
     );
     this.beaconRing.visible = this.pointMap.mesh.visible = mapping;
     this.route.visible =

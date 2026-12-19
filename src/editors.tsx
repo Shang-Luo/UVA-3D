@@ -167,11 +167,13 @@ export function MapList({
 }
 export function CeilingDetails({
   height,
+  layerVisible,
   set,
   snap,
   toggle,
 }: {
   height: number;
+  layerVisible: boolean;
   set: (height: number) => void;
   snap: boolean;
   toggle: () => void;
@@ -190,12 +192,16 @@ export function CeilingDetails({
           rejectInvalid
         />
       </div>
-      <div className="setting split">
-        拖动吸附 · 2 m
-        <Switch title="拖动时吸附到 2 米倍数" on={snap} toggle={toggle} />
-      </div>
-      <p>全图生效。无人机中心、起点和航点的高度不能超过红色平面。</p>
-      <p>拖动 Z 箭头或输入 0.4 至 60 m 的高度。按 Ctrl + Z 撤销。</p>
+      {layerVisible ? (
+        <div className="setting split">
+          拖动吸附 · 2 m
+          <Switch title="拖动时吸附到 2 米倍数" on={snap} toggle={toggle} />
+        </div>
+      ) : (
+        <p>可直接输入高度。在「显示图层」中开启「禁飞高度」即可恢复 Z 箭头。</p>
+      )}
+      <p>全图生效。无人机中心、起点和航点的高度不能超过设定值。</p>
+      <p>高度范围为 0.4 至 60 m。按 Ctrl + Z 撤销。</p>
     </section>
   );
 }

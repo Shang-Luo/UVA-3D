@@ -16,6 +16,8 @@ PATTERNS = (
     "docs/container-rotation.png",
     "docs/box-resize.png",
     "docs/flight-ceiling.png",
+    "docs/ceiling-layer-on.png",
+    "docs/ceiling-layer-off.png",
     "docs/obstacle-drag.png",
     "docs/route-clearance.png",
     "docs/placement.png",
