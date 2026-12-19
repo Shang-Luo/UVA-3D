@@ -46,6 +46,11 @@ import {
   pad,
 } from "./data";
 import { Modal } from "./telemetry";
+import {
+  CheckpointButton,
+  modelInfo,
+  modelOption,
+} from "../../src/checkpoints";
 
 export const icons: Record<string, typeof Box> = {
   empty: Box,
@@ -122,6 +127,8 @@ export function LeftPanel({
   select,
   refresh,
   openFile,
+  importing,
+  locked,
   groups,
   group,
   results,
@@ -141,6 +148,8 @@ export function LeftPanel({
   select: (a: Algorithm) => void;
   refresh: () => void;
   openFile: (file: File) => void;
+  importing: boolean;
+  locked: boolean;
   groups: Scenario[];
   group: Scenario;
   results: Results;
@@ -157,7 +166,7 @@ export function LeftPanel({
   const input = useRef<HTMLInputElement>(null);
   const [fold, setFold] = useState<string>();
   const now = groups.find((g) => g.id === progress?.case);
-  const disabled = busy || !!model.error;
+  const disabled = locked || !!model.error;
   const done = progress?.done ?? 0;
   const n = progress?.total ?? total;
   const progressValue = Math.min(
@@ -173,9 +182,9 @@ export function LeftPanel({
         <div className="field-label">
           验证算法
           <button
-            disabled={busy}
+            disabled={locked}
             aria-label="刷新算法"
-            title="重新扫描 val/algorithms"
+            title="刷新已导入的模型和本机算法"
             onClick={refresh}
           >
             <RefreshCw />
@@ -196,10 +205,7 @@ export function LeftPanel({
               {model.error
                 ? "无法加载"
                 : model.kind === "pt"
-                  ? model.model +
-                    " · " +
-                    model.steps?.toLocaleString("en-US") +
-                    " 步"
+                  ? modelInfo(model)
                   : model.kind === "browser"
                     ? "浏览器 · Pyodide"
                     : model.example
@@ -211,14 +217,14 @@ export function LeftPanel({
           <select
             aria-label="验证算法"
             value={model.id}
-            disabled={busy}
+            disabled={locked}
             onChange={(e) =>
               select(models.find((m) => m.id === e.currentTarget.value)!)
             }
           >
             {models.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.name}
+                {a.kind === "pt" ? modelOption(a) : a.name}
                 {a.kind === "browser"
                   ? "（浏览器）"
                   : a.example
@@ -231,12 +237,17 @@ export function LeftPanel({
         <div className="upload-row">
           <button
             onClick={() => input.current?.click()}
-            disabled={busy}
+            disabled={locked}
             title="点击选择或直接拖入 .py 文件"
           >
             <Upload />
             导入 .py
           </button>
+          <CheckpointButton
+            loading={importing}
+            disabled={locked}
+            openFile={openFile}
+          />
           <a href="./api/example" download="example.py" title="下载示例算法">
             <ArrowDownToLine />
             示例
@@ -254,6 +265,18 @@ export function LeftPanel({
             }}
           />
         </div>
+        {importing && (
+          <small className="pt-note" role="status">
+            正在检查模型结构和权重…
+          </small>
+        )}
+        {!importing && model.kind === "pt" && !model.error && (
+          <small className="pt-note">
+            {model.imported ? "服务内存" : "本机文件"} ·{" "}
+            {model.sha256.slice(0, 8)}
+            {model.experiment_d && " · 竹林起训练时关闭干预"}
+          </small>
+        )}
         {model.error && <small className="bad">{model.error}</small>}
       </div>
       <div className="launch">

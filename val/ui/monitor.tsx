@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { type Scene, type View } from "../../src/types";
 import { restoreScene } from "../../src/client";
+import { importCheckpoint } from "../../src/checkpoints";
 import {
   type Algorithm,
   type Catalog,
@@ -126,6 +127,9 @@ function App({ initial }: { initial: Catalog }) {
     null,
   );
   const [dragging, setDragging] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const locked = busy || importing || refreshing;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [scene, setScene] = useState<Scene>();
@@ -170,6 +174,8 @@ function App({ initial }: { initial: Catalog }) {
     if (selected === "validation" && !a.validation) setSelected("forest");
   }
   async function refresh() {
+    if (locked) return;
+    setRefreshing(true);
     try {
       const next = await get<Catalog>("./api/catalog");
       setCatalog(next);
@@ -180,15 +186,41 @@ function App({ initial }: { initial: Catalog }) {
       change(pick, opt);
     } catch (e) {
       setError(msg(e));
+    } finally {
+      setRefreshing(false);
     }
   }
   async function loadFile(file: File) {
+    if (locked) return;
+    setError("");
+    const pt = file.name.toLowerCase().endsWith(".pt");
+    if (pt) setImporting(true);
+    else setRefreshing(true);
     try {
-      const entry = await browserAlgorithm(file);
-      setLocal(entry);
-      change(entry.algorithm, opt);
+      if (pt) {
+        const model = await importCheckpoint(file);
+        setCatalog((old) => ({
+          ...old,
+          algorithms: [
+            model,
+            ...old.algorithms.filter((a) => a.id !== model.id),
+          ],
+        }));
+        change(model, opt);
+      } else {
+        if (!file.name.toLowerCase().endsWith(".py"))
+          throw Error("请导入 .py 算法或 .pt 模型");
+        const entry = await browserAlgorithm(file);
+        setLocal(entry);
+        change(entry.algorithm, opt);
+      }
+      setLeft(true);
+      if (mobile()) setRight(false);
     } catch (e) {
       setError(msg(e));
+    } finally {
+      setImporting(false);
+      setRefreshing(false);
     }
   }
   function adjust(side: "left" | "right") {
@@ -203,7 +235,7 @@ function App({ initial }: { initial: Catalog }) {
     if (!mobile()) remember("val." + side, v);
   }
   function start(scope: string) {
-    if (busy || cancel.current || model.error) return;
+    if (locked || cancel.current || model.error) return;
     const all = scope === "all";
     const target = all ? groups[0] : group;
     const customScene =
@@ -440,13 +472,16 @@ function App({ initial }: { initial: Catalog }) {
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
-        if (!busy) setDragging(true);
+        if (!locked && !popup) setDragging(true);
       }}
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        if (!busy && e.dataTransfer.files.length)
-          loadFile(e.dataTransfer.files[0]);
+        if (!locked && !popup && e.dataTransfer.files.length) {
+          if (e.dataTransfer.files.length > 1)
+            setError("每次请拖入一个 .py 或 .pt 文件");
+          else loadFile(e.dataTransfer.files[0]);
+        }
       }}
       onDragLeave={(e) => {
         if (!e.relatedTarget) setDragging(false);
@@ -458,7 +493,9 @@ function App({ initial }: { initial: Catalog }) {
         (right ? " right-open" : "")
       }
     >
-      {dragging && <div className="file-drop">松开以导入 .py 算法</div>}
+      {dragging && (
+        <div className="file-drop">松开以导入 .py 算法或 .pt 模型</div>
+      )}
       <header className="lab-head" inert={!!popup}>
         <div className="wordmark">
           <img src="/mark.svg" alt="" width={32} />
@@ -467,7 +504,7 @@ function App({ initial }: { initial: Catalog }) {
         <h1>算法验证</h1>
         <div className="engine">
           <b />
-          {busy ? "验证中" : "服务就绪"}
+          {importing ? "正在导入模型" : busy ? "验证中" : "服务就绪"}
         </div>
         <div className="actions-lab">
           <a className="to-app" target="_blank" rel="noopener" href="/">
@@ -479,7 +516,7 @@ function App({ initial }: { initial: Catalog }) {
             role="switch"
             aria-checked={opt.safety}
             aria-label="程序干预"
-            disabled={busy}
+            disabled={locked}
             onClick={() => change(model, { ...opt, safety: !opt.safety })}
             title="控制传感器避障刹车。切换后单独记录结果，平台物理规则保持生效。"
           >
@@ -525,6 +562,8 @@ function App({ initial }: { initial: Catalog }) {
               : catalog.algorithms
           }
           {...{ model, refresh, groups, group, results, total, busy, progress }}
+          importing={importing}
+          locked={locked}
           select={(a) => change(a, opt)}
           openFile={loadFile}
           active={row}
@@ -608,7 +647,7 @@ function App({ initial }: { initial: Catalog }) {
                     }}
                   />
                   <button
-                    disabled={busy}
+                    disabled={locked}
                     onClick={() => fileInput.current?.click()}
                   >
                     <FileJson2 />
@@ -780,7 +819,7 @@ function App({ initial }: { initial: Catalog }) {
               </div>
               <button
                 className="plain-button"
-                disabled={busy || !!model.error}
+                disabled={locked || !!model.error}
                 onClick={() => start(group.id)}
               >
                 <Scan />
@@ -799,7 +838,8 @@ function App({ initial }: { initial: Catalog }) {
           />
         ) : (
           <Summary
-            {...{ group, scene, busy, progress, results, total }}
+            {...{ group, scene, progress, results, total }}
+            busy={locked}
             options={opt}
             change={(s) => change(model, s)}
             close={() => setRight(false)}
@@ -853,14 +893,18 @@ function App({ initial }: { initial: Catalog }) {
           <div className="pop-body">
             <Parameters
               options={opt}
-              busy={busy}
+              busy={locked}
               change={(s) => change(model, s)}
             />
             <p>
               开启程序干预后，系统可依据雷达和邻机信息减速或刹停。切换干预、算法或参数后分开保存结果。
             </p>
             <p>
-              浏览器导入支持 Python 标准库。需要本机依赖时，将可信脚本放入
+              .py 脚本在浏览器运行，支持 Python 标准库。.pt
+              权重发送到当前服务，仅在内存中保留至服务重启。请只导入可信文件。
+            </p>
+            <p>
+              如需长期保留模型或使用本机 Python 依赖，请把文件放入
               val/algorithms 后刷新算法列表。
             </p>
             <div className="pop-actions">

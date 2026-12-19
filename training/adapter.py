@@ -134,7 +134,7 @@ def _neighbors(packets, align):
 class Adapter:
     """Use a fresh instance at episode reset; retain it on waypoint switch."""
 
-    def __init__(self):
+    def __init__(self, initial_yaw=0.0):
         self.timestamps = {}  # source -> (sample time, receive time)
         self.degraded = set()
         self._untimed = {}
@@ -142,7 +142,7 @@ class Adapter:
         self._tof = {}
         self._latest = {}
         self.radio = []
-        self._rpy = np.zeros(3)
+        self._rpy = np.array([0.0, 0.0, initial_yaw])  # Configured launch heading
         self._gyro_time = None
         self._frames = deque()
         self._beacon = None

@@ -764,3 +764,29 @@
   border-radius: 16px;
   pointer-events: none;
 }
+.validation .upload-row {
+  gap: 6px;
+}
+.validation .upload-row :is(button, a) {
+  white-space: nowrap;
+  padding: 0 4px;
+  gap: 4px;
+}
+.validation .upload-row .pt-import {
+  height: 30px;
+  background: transparent;
+}
+.validation .upload-row .pt-import:hover {
+  background: #293340;
+}
+.validation .upload-row a {
+  flex: 0 0 24%;
+}
+.algorithms .pt-note {
+  display: block;
+  font-size: 11px;
+  margin-top: 7px;
+  line-height: 16px;
+  color: #a5bbca;
+  overflow-wrap: anywhere;
+}

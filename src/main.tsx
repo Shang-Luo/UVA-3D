@@ -507,7 +507,7 @@ function App() {
   const algo =
     cfg?.algorithm === "beacon"
       ? "单机信标导航"
-      : (client.file?.name ?? "自定义 Python · 待导入");
+      : (client.checkpoint?.name ?? client.file?.name ?? "自定义算法 · 待导入");
   function log(text: string, kind = "info") {
     setEvents((prev) => [
       ...prev.slice(-149),
@@ -547,7 +547,11 @@ function App() {
     if (client.playing) {
       client.pause();
       log("仿真已暂停", "warn");
-    } else if (cfg?.algorithm === "custom" && !client.file) {
+    } else if (
+      cfg?.algorithm === "custom" &&
+      !client.file &&
+      !client.checkpoint
+    ) {
       open("algo");
     } else {
       client.play();
@@ -1062,9 +1066,13 @@ function App() {
                 <h3>当前算法</h3>
                 <button onClick={() => open("algo")}>
                   <span className="fileicon">
-                    <Code2 />
+                    {client.checkpoint && cfg.algorithm === "custom" ? (
+                      <Cpu />
+                    ) : (
+                      <Code2 />
+                    )}
                   </span>
-                  <span>{algo}</span>
+                  <span title={algo}>{algo}</span>
                   <ChevronRight />
                 </button>
               </section>
@@ -1856,8 +1864,7 @@ function App() {
                 </p>
                 <h4>场景配置</h4>
                 <p>
-                  场景、无人机、传感器和航点自动保存在当前浏览器。导入将替换当前配置，Python
-                  文件需单独导入。
+                  场景、无人机、传感器和航点自动保存在当前浏览器。导入将替换当前配置，请单独选择脚本或模型。
                 </p>
                 <div className="actions">
                   <button
@@ -1880,6 +1887,7 @@ function App() {
                         try {
                           const s = restoreScene(JSON.parse(await f.text()));
                           client.file = undefined;
+                          client.checkpoint = undefined;
                           replaceWorkspace();
                           apply(s, "已请求加载场景", 0);
                         } catch {

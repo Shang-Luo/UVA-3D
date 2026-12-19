@@ -62,6 +62,7 @@ class Engine:
         self.messages = ["HELLO " + name for name in self.world.ids]
         self.vision = None
         self.commands = None
+        self.pilot = None
         self.contact = self.world.collision(self.pos, self.pos, self.rot, self.rot)
         self.plan = []
         self.ceiling_issue = cfg.ceiling_issue()
@@ -316,12 +317,12 @@ class Engine:
             finished=self.finished,
             blocked=self.blocked,
             plan=self.plan,
-            needControl=self.need_control,
+            needControl=self.need_control and self.pilot is None,
             vision=self.vision,
         )
         if self.ceiling_issue:
             result["blockedReason"] = self.ceiling_issue
-        if self.need_control:
+        if result["needControl"]:
             result["control"] = self.control_state()
         if self.nav:
             signal = self.broadcast(self.pos[0])

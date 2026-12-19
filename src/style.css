@@ -2399,3 +2399,39 @@ button.hud.wheelToggle:hover {
 .axisOrigin[data-resize="true"] .axisHandle[data-segment="inner"] {
   width: 44px;
 }
+.algorithm-actions .sub {
+  flex: 1;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.pt-settings {
+  padding: 12px 14px;
+  background: #111820;
+  border-radius: 9px;
+  border: 1px solid #334452;
+}
+.pt-settings select {
+  width: 100%;
+  height: 36px;
+  background: #1c2834;
+  color: #e5f0fa;
+  border: 1px solid #3e5367;
+  border-radius: 6px;
+  cursor: pointer;
+  padding: 0 8px;
+  text-overflow: ellipsis;
+}
+.pt-settings small {
+  display: block;
+  color: #a4b9c9;
+  margin-top: 6px;
+  line-height: 1.5;
+}
+.pt-spin {
+  animation: pt-spin 0.9s linear infinite;
+}
+@keyframes pt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

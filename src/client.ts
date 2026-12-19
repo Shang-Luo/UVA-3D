@@ -1,3 +1,4 @@
+import type { Algorithm } from "./checkpoints";
 import { phases, type ControlState, type Scene, type Frame } from "./types.ts";
 
 // Preserve edited legacy fleets. A Python file is never stored with a scene.
@@ -70,6 +71,8 @@ export class Simulation {
   private timeout = 0;
   private commands?: any;
   file?: { name: string; code: string };
+  checkpoint?: Algorithm;
+  safety = true;
 
   async start() {
     const raw = localStorage.getItem("aero-scene");
@@ -102,6 +105,22 @@ export class Simulation {
           }
         } catch {
           // An edited or offline scene remains usable without template lookup.
+        }
+      }
+      if (scene.algorithm === "custom") {
+        try {
+          const last = JSON.parse(
+            localStorage.getItem("aero-checkpoint") ?? "null",
+          );
+          if (last?.id) {
+            const models: Algorithm[] = await fetch("/api/checkpoints", {
+              cache: "no-store",
+            }).then((res) => res.json());
+            this.checkpoint = models.find((a) => a.id === last.id && !a.error);
+            this.safety = last.safety !== false;
+          }
+        } catch {
+          // An expired model must not prevent loading the user's scene.
         }
       }
       this.pending = scene;
@@ -161,6 +180,15 @@ export class Simulation {
         this.onScene(this.cfg);
         try {
           localStorage.setItem("aero-scene", JSON.stringify(this.cfg));
+          if (this.cfg.algorithm === "custom" && this.checkpoint) {
+            localStorage.setItem(
+              "aero-checkpoint",
+              JSON.stringify({
+                id: this.checkpoint.id,
+                safety: this.safety,
+              }),
+            );
+          } else localStorage.removeItem("aero-checkpoint");
         } catch {}
       }
       if (f.contact && !this.frame?.contact) {
@@ -220,6 +248,10 @@ export class Simulation {
     const req: any = { selected: this.selected, inspect: this.inspect };
     if (this.pending) {
       this.loading = req.scene = this.pending;
+      if (this.pending.algorithm === "custom" && this.checkpoint) {
+        req.checkpoint = this.checkpoint.id;
+        req.safety = this.safety;
+      }
       this.pending = undefined;
     } else if (this.ticks >= 1 && this.frame) {
       if (this.frame.needControl && !this.commands) {

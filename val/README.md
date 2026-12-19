@@ -2,6 +2,21 @@
 
 在仓库根目录启动。建议 Python 3.11 或 3.12。仓库内已提供编译好的验证页和离线浏览器运行时。普通 Python 脚本只需要根目录的依赖和脚本本身依赖的包。
 
+## 网页导入 .pt 模型
+
+从 [val 分支](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/val.zip) 解压后的项目根目录启动。需要 PyTorch 2.6 或更高版本，使用 CPU 推理，无需 GPU 或 Node.js。
+
+```bash
+python -m pip install -r requirements.txt -r training/requirements.txt
+python -m val
+```
+
+1. 在 [仿真平台](http://127.0.0.1:3012/) 打开「算法管理」，点「导入 .pt」或拖入文件。在模型列表选择权重和程序干预状态，点「应用并重置仿真」，再按播放键。每架无人机以配置的初始航向校准惯导，之后每 0.1 个仿真秒用当前信标与传感器推理。重置仿真会清空循环状态。
+2. 在 [验证页](http://127.0.0.1:3012/val/) 点「导入 .pt」或直接拖入。成功后自动选中模型，确认右上角的「程序干预」，点验证按钮才开始仿真。两页共享同一服务进程内的可选模型，各自保留自己的选择和干预设置。跨页面导入后可刷新算法列表或重新打开「算法管理」。
+3. 支持 `train` 与 `train_without_Collision-intervention` 分支的完整检查点，含 `teacher`、`student`、`no_gru`。可用 `best.pt`、`latest.pt`、`final-forest.pt`、`min-loss-forest.pt` 等。需要包含 `kind` 和 `model` 的字典。单独的参数字典、TorchScript 及其他项目的模型不兼容。
+4. 列表使用文件名和指纹区分同名模型。检测到 `args.experiment_d=True` 时标记「实验 D」，干预开关由用户控制。要复现 D 的飞行控制条件，在空场、单柱、窄门开启干预，在竹林和来机交汇关闭干预。整批验证共用一个开关，碰撞计分沿用原版。比较模型时请固定种子、时限和干预状态。
+5. 每次只导入一个可信模型，最大 32 MiB。浏览器把文件发送给当前仿真服务，后端用 `weights_only=True` 读取并检查参数，只在内存中保留推理模型。相同文件重复导入沿用首次名称，最多保留 32 个不同模型。刷新网页可继续使用，服务重启后需重新导入。回放包含模型名称和指纹，不含权重。服务没有用户权限隔离，建议保留默认的本机监听地址。
+
 ## 直接传入算法
 
 下载 [val 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/val.zip)，解压后进入包含 `requirements.txt`、`backend`、`val` 的目录。先用内置示例试跑，随后把命令末尾的 `val/example.py` 换成自己的文件路径。带空格的路径要加引号。
@@ -30,8 +45,8 @@ python3 -m venv .venv
 
 - **单个文件**　`python -m val /path/to/my_algorithm.py`。脚本在本机独立 Python 子进程里执行，可以使用已安装的 NumPy 和其他库。可从脚本所在目录导入辅助模块。
 - **算法目录**　把可信文件放进 `val/algorithms/` 后运行 `python -m val`。也可以传入其他目录。新增或修改文件后点击左侧刷新按钮，再从下拉列表选择。下划线或点号开头的文件不参与扫描。每个回合都会启动一个全新的脚本进程，模块变量只在本回合内保留。运行期间请勿改动脚本。
-- **网页导入**　点击左侧「导入 .py」或把一个 UTF-8 脚本拖到页面上。单文件最多 200 KB，使用浏览器 Worker 中的 Pyodide 和随附的标准库。脚本源码只保存在当前页面内存，验证时通过 WebSocket 交换观测和命令。刷新后重新导入同一文件即可找回该算法的结果。请通过 localhost、127.0.0.1 或 HTTPS 打开。网络往返较多，批量验证推荐使用本机文件或目录方式。
-- **训练权重**　可选安装 `python -m pip install -r training/requirements.txt` 后使用 `python -m val /path/to/best.pt`。支持本项目 train 分支生成的教师、学生及 no_gru 检查点，使用 CPU 和 `weights_only=True` 加载。每局重置循环状态。仓库不包含训练权重。
+- **网页导入 .py**　点击左侧「导入 .py」或把一个 UTF-8 脚本拖到页面上。单文件最多 200 KB，使用浏览器 Worker 中的 Pyodide 和随附的标准库。脚本源码只保存在当前页面内存，验证时通过 WebSocket 交换观测和命令。刷新后重新导入同一文件即可找回该算法的结果。请通过 localhost、127.0.0.1 或 HTTPS 打开。网络往返较多，批量验证推荐使用本机文件或目录方式。
+- **训练权重**　可选安装 `python -m pip install -r training/requirements.txt` 后使用 `python -m val /path/to/best.pt`。也可把可信的模型放入 `val/algorithms/` 再执行 `python -m val` 以便长期保留。仓库不包含训练权重。
 
 仅运行可信文件。本机脚本拥有启动服务的用户权限，子进程用来隔离不同回合的模块状态和处理超时。服务器没有接收源码并在本机执行的接口。默认仅监听本机，保持默认配置即可。用 `--port 3013` 可换端口，用 `--runs my_runs` 可选择回放目录。
 

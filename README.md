@@ -1,10 +1,21 @@
 # AeroSwarm 无人机集群仿真平台
 
-## val 分支 · 验证自己的 Python 算法
+## val 分支 · 导入 PyTorch 模型和 Python 算法
 
 [下载 val 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/val.zip) · [运行说明、接口与示例](val/README.md)
 
-解压后进入项目根目录，使用 Python 3.11 或 3.12 执行以下命令。将最后的文件路径换成自己的 `step(state)` 脚本即可。
+解压后进入项目根目录，推荐 Python 3.11 或 3.12。使用 `.pt` 模型时执行以下命令。
+
+```bash
+python -m pip install -r requirements.txt -r training/requirements.txt
+python -m val
+```
+
+- [实时仿真](http://127.0.0.1:3012/) 打开「算法管理」，点击「导入 .pt」或将模型拖入弹窗。选好程序干预状态，点击「应用并重置仿真」后再播放。
+- [批量验证](http://127.0.0.1:3012/val/) 点击「导入 .pt」或把模型拖到页面。选择「全部验证」或「验证当前场景」。
+- 两个页面共用同一服务内的模型。已打开的验证页可点击左侧刷新按钮更新列表。网页导入仅在本次服务运行期间有效，请只导入可信文件。
+
+只运行 Python 脚本时可用以下命令。将最后的文件路径换成自己的 `step(state)` 脚本即可。
 
 ```bash
 python -m pip install -r requirements.txt

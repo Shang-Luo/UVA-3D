@@ -1,3 +1,5 @@
+import type { Algorithm } from "../../src/checkpoints";
+export type { Algorithm } from "../../src/checkpoints";
 import type { Scene, V } from "../../src/types";
 
 export interface RecordRow {
@@ -111,18 +113,6 @@ export function locate(samples: Sample[], t: number) {
   return lo;
 }
 
-export type Algorithm = {
-  id: string;
-  name: string;
-  kind: "browser" | "pt" | "py";
-  sha256: string;
-  example?: boolean;
-  model?: string;
-  steps?: number;
-  stage?: string;
-  error?: string;
-  validation?: { label: string; stage: string; count: number; seed: number };
-};
 export type Catalog = {
   algorithms: Algorithm[];
   random: Record<string, string>;

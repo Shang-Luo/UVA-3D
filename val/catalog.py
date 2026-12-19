@@ -41,6 +41,29 @@ class Request(Model):
     scene: Scene | None = None
 
 
+def checkpoint_metadata(data):
+    kind = data["kind"]
+    if kind not in {"teacher", "student", "no_gru"}:
+        raise ValueError("模型格式不兼容")
+    settings = data.get("args", {})
+    stage = data.get("stage")
+    if stage is not None and (not isinstance(stage, str) or len(stage) > 64):
+        raise ValueError("训练阶段无效")
+    n = int(settings.get("eval_episodes", 0))
+    start = int(settings.get("eval_seed", 2100000))
+    info = {"model": kind, "steps": int(data.get("steps", 0)), "stage": stage}
+    if settings.get("experiment_d") is True:
+        info["experiment_d"] = True
+    if stage in RANDOM and 0 < n <= 100 and 0 <= start <= MAX_SEED - n:
+        info["validation"] = {
+            "stage": stage,
+            "label": RANDOM[stage] + "验证集",
+            "count": n,
+            "seed": start,
+        }
+    return info
+
+
 @lru_cache(maxsize=32)
 def identify(path, mtime, size):
     digest = sha256(path.read_bytes()).hexdigest()
@@ -56,22 +79,7 @@ def identify(path, mtime, size):
             import torch
 
             data = torch.load(path, map_location="cpu", weights_only=True)
-            if data.get("kind") not in {"teacher", "student", "no_gru"}:
-                raise ValueError("模型格式不兼容")
-            settings = data.get("args", {})
-            stage = data.get("stage")
-            n = int(settings.get("eval_episodes", 0))
-            start = int(settings.get("eval_seed", 2100000))
-            info.update(
-                model=data["kind"], steps=int(data.get("steps", 0)), stage=stage
-            )
-            if stage in RANDOM and 0 < n <= 100 and 0 <= start <= MAX_SEED - n:
-                info["validation"] = {
-                    "stage": stage,
-                    "label": RANDOM[stage] + "验证集",
-                    "count": n,
-                    "seed": start,
-                }
+            info.update(checkpoint_metadata(data))
         except ImportError:
             info["error"] = "请安装 training/requirements.txt 以加载权重"
         except Exception:  # noqa: BLE001 - one broken optional checkpoint must not hide the others

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 
-from .engine import Command, Engine
+from .engine import CONTROL_TICKS, Command, Engine
 from .model import Identity, Model, Scene, Terrain, demo
 from .package import bundle
 from .route_check import RouteRequest, check_route
@@ -48,19 +48,44 @@ def download():
 
 class Request(Model):
     scene: Scene | None = None
+    checkpoint: str | None = Field(default=None, pattern=r"^(pt-)?[0-9a-f]{64}$")
+    safety: bool = True
     steps: int = Field(default=0, ge=0, le=40)
     inspect: str = Field(default="", max_length=20)
     selected: str = Field(default="", max_length=24)
     commands: dict[Identity, Command] | None = Field(default=None, max_length=24)
 
 
-def handle(engine, raw, view=False):
+def handle(engine, raw, view=False, library=None):
     req = Request.model_validate_json(raw)
-    if req.scene is not None:
+    if req.checkpoint is not None:
+        if (
+            not view
+            or library is None
+            or not req.scene
+            or req.scene.algorithm != "custom"
+        ):
+            raise ValueError("请在仿真页面重新应用模型")
+        from val.live import LivePilot
+
+        _, _, network = library.resolve(req.checkpoint)
+        if network is None:
+            raise ValueError("请选择有效的 .pt 模型")
+        engine = Engine(req.scene)
+        engine.pilot = LivePilot(req.scene, network, req.safety)
+    elif req.scene is not None:
         engine = Engine(req.scene)
     if req.commands is not None:
+        if engine.pilot is not None:
+            raise ValueError("模型控制期间不能混用脚本指令")
         engine.control(req.commands)
     for _ in range(req.steps):
+        if (
+            engine.pilot
+            and engine.tick % CONTROL_TICKS == 0
+            and not (engine.contact or engine.finished or engine.blocked)
+        ):
+            engine.pilot.control(engine)
         if engine.need_control:
             break
         if not engine.advance() or engine.finished or engine.blocked:
@@ -81,6 +106,7 @@ async def stream(ws: WebSocket):
 
     await ws.accept()
     view = ws.scope["route"].path == "/ws/view"
+    library = getattr(ws.app.state, "models", None) if view else None
     engine = Engine(demo())
     try:
         while True:
@@ -88,15 +114,17 @@ async def stream(ws: WebSocket):
             try:
                 if len(raw) > 262144:
                     raise ValueError("配置文件过大")
-                engine, response = await asyncio.to_thread(handle, engine, raw, view)
+                engine, response = await asyncio.to_thread(
+                    handle, engine, raw, view, library
+                )
                 await ws.send_text(response)
             except ValidationError as exc:
                 err = exc.errors(include_input=False)[0]
                 await ws.send_json(
-                    dict(error=f"{'.'.join(map(str, err['loc']))} · {err['msg']}")
+                    {"error": f"{'.'.join(map(str, err['loc']))} · {err['msg']}"}
                 )
             except ValueError as exc:
-                await ws.send_json(dict(error=str(exc)))
+                await ws.send_json({"error": str(exc)})
     except WebSocketDisconnect:
         pass
 
@@ -116,6 +144,11 @@ def worker(request: HttpRequest):
         headers={"Content-Security-Policy": policy, "Cache-Control": "no-store"},
     )
 
+
+if (ROOT / "val" / "weights.py").is_file():
+    from val.weights import install
+
+    app.state.models = install(app)
 
 if (ROOT / "dist").exists():
     app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="client")

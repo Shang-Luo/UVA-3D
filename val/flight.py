@@ -21,7 +21,7 @@ from training.safety import (
     protect,
 )
 
-from .catalog import RANDOM, fixed_scene
+from .catalog import RANDOM, checkpoint_metadata, fixed_scene
 
 
 def compact(value):
@@ -39,7 +39,8 @@ class Network:
 
         torch.set_num_threads(1)
         self.torch, self.project, self.tensor = torch, project, tensor_obs
-        self.model, _ = policy_load(path, "cpu")
+        self.model, data = policy_load(path, "cpu")
+        self.metadata = checkpoint_metadata(data)
         if not all(torch.isfinite(p).all() for p in self.model.parameters()):
             raise ValueError("权重中含非有限数")
 

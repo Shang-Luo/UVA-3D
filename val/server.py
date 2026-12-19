@@ -1,4 +1,4 @@
-"""On-demand validation. Only operator-installed files can run on the host."""
+"""On-demand validation. Only operator-installed Python can run on the host."""
 
 import asyncio
 import json
@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from backend.main import app as simulator
+from backend.main import stream as view_stream
 
 from .catalog import (
     EXTRA,
@@ -26,11 +27,11 @@ from .catalog import (
     PRESETS,
     RANDOM,
     Request,
-    controllers,
     plan,
     preview,
 )
-from .flight import Flight, Network
+from .flight import Flight
+from .weights import install
 
 LOG = logging.getLogger("uvicorn.error")
 
@@ -113,7 +114,7 @@ async def controller(ws, path, network, incoming):
         yield callback
 
 
-async def evaluate(ws, request, folder, runs, incoming):
+async def evaluate(ws, request, library, runs, incoming):
     if re.fullmatch(r"browser-[a-f0-9]{64}", request.algorithm):
         if not request.browser_name.lower().endswith(".py"):
             raise ValueError("请选择 .py 文件")
@@ -123,14 +124,11 @@ async def evaluate(ws, request, folder, runs, incoming):
             "id": request.algorithm,
             "sha256": request.algorithm[8:],
         }
-        path = None
+        path = network = None
     else:
-        registry = await asyncio.to_thread(controllers, folder)
-        if request.algorithm not in registry:
-            raise ValueError("算法已更改或不存在，请刷新算法列表")
-        meta, path = registry[request.algorithm]
-        if meta.get("error"):
-            raise ValueError(meta["error"])
+        meta, path, network = await asyncio.to_thread(
+            library.resolve, request.algorithm
+        )
     jobs = plan(request, meta)
     run_id = uuid4().hex
     target = runs / run_id
@@ -144,7 +142,6 @@ async def evaluate(ws, request, folder, runs, incoming):
     }
     store(target / "report.json", manifest)
     await ws.send_json({"type": "started", "id": run_id, "total": len(jobs)})
-    network = await asyncio.to_thread(Network, path) if meta["kind"] == "pt" else None
     for index, job in enumerate(jobs):
         key, _, seed = job
         if (
@@ -178,7 +175,7 @@ async def evaluate(ws, request, folder, runs, incoming):
     await ws.send_json({"type": "complete"})
 
 
-async def session(ws, folder, runs):
+async def session(ws, library, runs):
     first = await asyncio.wait_for(ws.receive_text(), 20)
     if len(first) > 262144:
         raise ValueError("验证配置过大")
@@ -198,7 +195,7 @@ async def session(ws, folder, runs):
             incoming.put_nowait(msg)
 
     listener = asyncio.create_task(listen())
-    runner = asyncio.create_task(evaluate(ws, req, folder, runs, incoming))
+    runner = asyncio.create_task(evaluate(ws, req, library, runs, incoming))
     try:
         done, _ = await asyncio.wait(
             [runner, listener], return_when=asyncio.FIRST_COMPLETED
@@ -221,6 +218,8 @@ def serve(folder=HERE / "algorithms", runs=HERE / "runs", home=None):
         title="AeroSwarm · 验证", docs_url=None, redoc_url=None, openapi_url=None
     )
     gate = asyncio.Lock()
+    library = app.state.models = install(app, folder)
+    app.websocket("/ws/view")(view_stream)
 
     @app.get("/val")
     def redirect():
@@ -229,7 +228,7 @@ def serve(folder=HERE / "algorithms", runs=HERE / "runs", home=None):
     @app.get("/val/api/catalog")
     def catalog():
         return {
-            "algorithms": [entry[0] for entry in controllers(folder).values()],
+            "algorithms": library.catalog(),
             "random": RANDOM,
             "presets": PRESETS,
             "extra": EXTRA,
@@ -270,7 +269,7 @@ def serve(folder=HERE / "algorithms", runs=HERE / "runs", home=None):
             if gate.locked():
                 raise ValueError("还有一批验证正在运行，请稍后再试")
             async with gate:
-                await session(ws, folder, runs)
+                await session(ws, library, runs)
         except WebSocketDisconnect:
             return
         except ValidationError as exc:
