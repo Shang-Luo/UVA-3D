@@ -52,6 +52,7 @@ export interface Sample {
 export type Flight = {
   stats: Omit<RecordRow, "run" | "index">;
   safety: boolean;
+  rate_limit?: boolean;
   algorithm: Algorithm;
   frames: Sample[];
   scans: string[];
@@ -66,6 +67,16 @@ export type Flight = {
   contact?: string[];
 };
 export const speed = (v?: V) => (v ? Math.hypot(...v) : 0);
+export const verdict = (r: Flight["stats"]) =>
+  r.success
+    ? "AC"
+    : r.collision
+      ? "WA"
+      : r.timeout
+        ? "TLE"
+        : r.interrupted
+          ? "失锁"
+          : "受阻";
 export const outcome = (r: Flight["stats"]) =>
   r.success
     ? "到达"
@@ -120,10 +131,12 @@ export type Catalog = {
   extra: Record<string, string>;
 };
 export type Settings = {
+  parallel: number;
   count: number;
   seconds: number;
   seed: number;
   safety: boolean;
+  rate_limit: boolean;
 };
 export type Job = Settings & {
   algorithm: string;
@@ -140,7 +153,14 @@ export type Scenario = {
   fixed: boolean;
   extra: boolean;
 };
+export type ActiveTrial = {
+  case: string;
+  seed: number;
+  index: number;
+  time: number;
+};
 export type Progress = {
+  active: ActiveTrial[];
   scope: string;
   done: number;
   total: number;

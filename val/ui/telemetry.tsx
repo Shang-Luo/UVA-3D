@@ -229,6 +229,7 @@ export function Details({
 }) {
   const { f, source, d } = commandSample(flight, at);
   const limits = flight.limits;
+  const rateLimit = flight.rate_limit ?? !script;
   const vector = (label: string, v?: number[]) => (
     <tr key={label}>
       <td>{label}</td>
@@ -264,7 +265,8 @@ export function Details({
               </thead>
               <tbody>
                 {vector("脚本请求", d?.requested)}
-                {vector("平台限速后", d ? f.command : undefined)}
+                {vector("平台限速后", d?.desired)}
+                {rateLimit && vector("变化率限制后", d?.slewed)}
                 {vector("最终下发", f.executed)}
                 {vector("实际速度", f.vel[0])}
               </tbody>
@@ -309,7 +311,7 @@ export function Details({
               </thead>
               <tbody>
                 {vector("轴向限速后", d?.desired)}
-                {vector("变化率限制后", d?.slewed)}
+                {rateLimit && vector("变化率限制后", d?.slewed)}
                 {vector("近点减速后", d ? f.command : undefined)}
                 {vector("最终下发", f.executed)}
                 {vector("实际速度", f.vel[0])}
@@ -320,19 +322,25 @@ export function Details({
               {limits.xy} m/s，垂直满幅 ±{limits.z}{" "}
               m/s。旋转到世界系后再次检查这两项上限。
             </p>
-            <p>
-              每 {Math.round(limits.step * 1000)} ms
-              决策一次。相对上一次下发值，常规水平变化不超过{" "}
-              {(limits.acc_xy * limits.step).toFixed(1)} m/s，垂直变化不超过{" "}
-              {(limits.acc_z * limits.step).toFixed(1)}{" "}
-              m/s。接近航点或安全干预时可更快减速。实际飞行还受动力学约束。
-            </p>
           </>
         )}
         <p>
-          本局程序干预已{flight.safety ? "开启" : "关闭"}
+          本局程序干预已{flight.safety ? "开启" : "关闭"}，变化率限制已
+          {rateLimit ? "开启" : "关闭"}
           。自动起降始终由平台接管。
         </p>{" "}
+        <p>
+          每 {Math.round(limits.step * 1000)} ms 决策一次。
+          {rateLimit && (
+            <>
+              相对上次下发值，水平指令变化不超过{" "}
+              {(limits.acc_xy * limits.step).toFixed(1)} m/s，垂直变化不超过{" "}
+              {(limits.acc_z * limits.step).toFixed(1)} m/s。
+            </>
+          )}
+          {!script && "近点减速仍然生效。"}
+          {flight.safety && "安全干预可更快减速。"}实际飞行受动力学约束。
+        </p>
         {d?.value !== undefined && (
           <small>
             价值估计 V　{d.value.toFixed(3)}　·　用于估计未来累计奖励
@@ -378,12 +386,14 @@ export function Telemetry({
   at,
   seek,
   script,
+  close,
   details,
 }: {
   flight: Flight;
   at: number;
   seek: (t: number) => void;
   script: boolean;
+  close: () => void;
   details: () => void;
 }) {
   const { f, source, d } = commandSample(flight, at),
@@ -405,6 +415,13 @@ export function Telemetry({
           <span className={"run-tag " + (restricted ? "warn" : "ok")}>
             {commandState(f, source)}
           </span>
+          <button
+            className="mobile-dismiss"
+            onClick={close}
+            aria-label="收起遥测"
+          >
+            <X />
+          </button>
         </h3>
         <div className="power-title">
           <span>输出强度</span>

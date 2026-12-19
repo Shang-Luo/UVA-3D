@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 from fastapi.testclient import TestClient
 
 from val.catalog import Request, plan, preview
@@ -61,7 +62,7 @@ class ValidationTests(unittest.TestCase):
         marker = self.root / "launched"
         (self.algorithms / "idle.py").write_text(f"open({str(marker)!r},'w').close()\n")
         with patch(
-            "val.server.Flight", side_effect=AssertionError("implicit validation")
+            "val.parallel.Flight", side_effect=AssertionError("implicit validation")
         ):
             self.assertTrue(self.client.get("/val/").is_success)
             self.assertEqual(self.algorithms_list()[0]["name"], "idle.py")
@@ -134,11 +135,19 @@ def step(state):
         }
         with self.client.websocket_connect("/val/ws") as ws:
             ws.send_json(job)
-            ws.receive_json()
+            started = ws.receive_json()
+            self.assertEqual(started["type"], "started")
             ws.send_json({"type": "stop"})
-            while (msg := ws.receive_json())["type"] == "progress":
-                pass
+            # Progress or interpreter setup may already be in the socket when
+            # the stop arrives. No control step or result may follow.
+            while (msg := ws.receive_json())["type"] in ("progress", "init"):
+                self.assertEqual(msg.get("slot", 0), 0)
             self.assertEqual(msg["type"], "stopped")
+            folder = self.runs / started["id"]
+            self.assertEqual(
+                json.loads((folder / "report.json").read_text())["rows"], []
+            )
+            self.assertFalse(list(folder.glob("[0-9]*.json")))
         with self.client.websocket_connect("/val/ws") as ws:
             ws.send_json(job)
             count = 0
@@ -154,6 +163,152 @@ def step(state):
                 if packet["type"] == "complete":
                     break
             self.assertEqual(count, 10)
+
+    def test_parallel_slots_and_out_of_order_replays(self):
+        # Hold each first request until BOTH simulators are live, then
+        # deliberately complete slot 1 first. Each script has distinct commands.
+        job = {
+            "algorithm": "browser-" + "0" * 64,
+            "browser_name": "demo.py",
+            "scope": "empty",
+            "count": 2,
+            "parallel": 2,
+            "seconds": 1,
+            "safety": False,
+        }
+        rows = []
+        started = set()
+        steps = [0, 0]
+        progress = []
+        with self.client.websocket_connect("/val/ws") as ws:
+            ws.send_json(job)
+            while True:
+                msg = ws.receive_json()
+                typ = msg["type"]
+                self.assertNotEqual(typ, "error", msg)
+                if typ == "progress":
+                    progress.append(msg)
+                if typ == "init":
+                    started.add(msg["slot"])
+                    if len(started) == 2:
+                        ws.send_json({"ready": True, "slot": 1})
+                if typ == "step":
+                    slot = msg["slot"]
+                    self.assertEqual(set(msg["state"]), {"drones"})
+                    steps[slot] += 1
+                    ws.send_json(
+                        {
+                            "slot": slot,
+                            "commands": {"UAV-01": {"velocity": [slot + 1, 0, 0]}},
+                        }
+                    )
+                if typ == "result":
+                    rows.append(msg["row"])
+                    self.assertEqual(msg["done"], len(rows))
+                    if len(rows) == 1:
+                        ws.send_json({"ready": True, "slot": 0})
+                if typ == "complete":
+                    break
+        self.assertEqual(steps, [10, 10])
+        self.assertEqual([r["index"] for r in rows], [1, 0])
+        self.assertEqual(max(len(m["active"]) for m in progress), 2)
+        self.assertEqual(
+            [m["done"] for m in progress], sorted(m["done"] for m in progress)
+        )
+        folder = self.runs / rows[0]["run"]
+        report = json.loads((folder / "report.json").read_text())
+        self.assertEqual(report["rows"], rows[::-1])
+        for r in rows:
+            trace = json.loads((folder / f"{r['index']}.json").read_text())
+            self.assertEqual(trace["stats"]["seed"], 9000000 + r["index"])
+            self.assertTrue(trace["stats"]["timeout"])
+            self.assertEqual(trace["frames"][1]["executed"], [r["index"] + 1, 0, 0])
+
+    def test_parallel_limits_native_and_stop(self):
+        for value in (0, 9, 1.5, True):
+            self.assertEqual(self.run_job(parallel=value)[-1]["type"], "error")
+        self.assertFalse(self.runs.exists())
+        events = self.run_job(parallel=2, count=3)
+        self.assertEqual(events[-1]["type"], "complete", events[-1])
+        self.assertEqual(
+            sorted(e["row"]["seed"] for e in events if e["type"] == "result"),
+            [9000000, 9000001, 9000002],
+        )
+        self.assertEqual(self.run_job(scope="speed", parallel=8)[0]["parallel"], 1)
+        with self.client.websocket_connect("/val/ws") as ws:
+            ws.send_json(
+                {
+                    "scope": "empty",
+                    "count": 4,
+                    "parallel": 2,
+                    "algorithm": "browser-" + "0" * 64,
+                    "browser_name": "demo.py",
+                }
+            )
+            while True:
+                event = ws.receive_json()
+                self.assertNotEqual(event["type"], "error", event)
+                if event["type"] == "init":
+                    break
+            ws.send_json({"type": "stop"})
+            while (event := ws.receive_json())["type"] in ("init", "progress"):
+                pass
+            self.assertEqual(event["type"], "stopped")
+        self.assertEqual(self.run_job(count=1)[-1]["type"], "complete")
+
+    def test_rate_limit_independent_of_brake_and_physics(self):
+        class Policy:
+            def predict(self, obs, hidden):
+                return np.array([[1, 0, 1]]), None, {}
+
+        for network in (None, Policy()):
+            for limit in (True, False, None):
+                for safety in (True, False):
+                    req = Request(
+                        algorithm="example",
+                        scope="speed",
+                        seconds=1,
+                        safety=safety,
+                        rate_limit=limit,
+                    )
+                    env = Flight(plan(req, {})[0], req, {}, network)
+                    expected = network is not None if limit is None else limit
+                    self.assertEqual(env.rate_limit, expected)
+                    env.advance({"UAV-01": {"velocity": [2, 0, 1]}})
+                    frame = env.frames[1]
+                    decision = frame["decision"]
+                    self.assertEqual(decision["slew"], expected)
+                    self.assertEqual(decision["desired"], [2, 0, 1])
+                    self.assertEqual(
+                        frame["command"], [0.2, 0, 0.1] if expected else [2, 0, 1]
+                    )
+                    self.assertLessEqual(np.linalg.norm(frame["vel"][0]), 0.551)
+                    self.assertEqual(env.result()["rate_limit"], expected)
+
+    def test_rate_limit_recorded_in_manifest_and_replay(self):
+        self.assertEqual(self.run_job(rate_limit="off")[-1]["type"], "error")
+        for enabled in (True, False):
+            events = self.run_job(scope="speed", rate_limit=enabled, safety=False)
+            row = next(e["row"] for e in events if e["type"] == "result")
+            folder = self.runs / row["run"]
+            report = json.loads((folder / "report.json").read_text())
+            trace = json.loads((folder / "0.json").read_text())
+            self.assertEqual(report["config"]["rate_limit"], enabled)
+            self.assertEqual(trace["rate_limit"], enabled)
+            self.assertEqual(trace["frames"][1]["decision"]["slew"], enabled)
+            self.assertEqual(row["interventions"], 0)
+
+    def test_turn_preserves_script_speed_and_rate_limits(self):
+        req = Request(algorithm="example", scope="speed", safety=False, rate_limit=True)
+        env = Flight(plan(req, {})[0], req, {})
+        previous = np.array([9.6, 0.0, 7.2], dtype=np.float32)
+        env.previous[0] = previous
+        env.advance({"UAV-01": {"velocity": [12, 0, 0]}})
+        dispatched = np.array(env.frames[1]["executed"])
+        self.assertLessEqual(np.linalg.norm(dispatched), 12.00001)
+        self.assertLessEqual(np.linalg.norm((dispatched - previous)[:2]), 0.20001)
+        self.assertLessEqual(abs(dispatched[2] - previous[2]), 0.10001)
+        np.testing.assert_allclose(dispatched, [9.63333, 0, 7.1], atol=1e-5)
 
     def test_switch_bypasses_brake_but_preserves_collisions(self):
         inputs = []

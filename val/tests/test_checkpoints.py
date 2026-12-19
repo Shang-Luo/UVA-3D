@@ -152,6 +152,38 @@ class CheckpointTests(unittest.TestCase):
                 ws.send_json({"scene": cfg})
                 self.assertTrue(ws.receive_json()["needControl"])
 
+    def test_parallel_upload_matches_serial_trajectories(self):
+        meta = self.upload(checkpoint()).json()
+
+        def simulate(width):
+            with self.client.websocket_connect("/val/ws") as ws:
+                ws.send_json(
+                    {
+                        "algorithm": meta["id"],
+                        "scope": "empty",
+                        "parallel": width,
+                        "count": 3,
+                        "seconds": 1,
+                    }
+                )
+                trajectories = {}
+                while True:
+                    message = ws.receive_json()
+                    self.assertNotEqual(message["type"], "error", message)
+                    if message["type"] == "result":
+                        row = message["row"]
+                        trace = self.client.get(
+                            f"/val/api/run/{row['run']}/{row['index']}.json"
+                        ).json()
+                        trajectories[row["seed"]] = trace["frames"]
+                    if message["type"] == "complete":
+                        break
+            self.assertEqual(len(trajectories), 3)
+            return trajectories
+
+        self.assertEqual(simulate(1), simulate(2))
+        self.assertFalse(list(self.folder.rglob("*.pt")))
+
     def test_model_ids_cannot_select_arbitrary_paths_or_python(self):
         (self.folder / "test.py").write_text("raise AssertionError()")
         key = self.client.get("/val/api/catalog").json()["algorithms"][0]["id"]

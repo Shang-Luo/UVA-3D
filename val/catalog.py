@@ -39,9 +39,12 @@ class Request(Model):
     browser_name: str = Field(default="", max_length=180)
     scope: str = Field(max_length=32)
     safety: bool = True
+    # For legacy clients, keep the original PT and Python controller defaults.
+    rate_limit: bool | None = Field(default=None, strict=True)
     count: int = Field(default=20, ge=1, le=100)
     seed: int = Field(default=9000000, ge=0, le=MAX_SEED - 100)
     seconds: int = Field(default=60, ge=1, le=300)
+    parallel: int = Field(default=1, ge=1, le=8, strict=True)
     scene: Scene | None = None
 
 

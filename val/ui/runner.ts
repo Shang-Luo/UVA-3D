@@ -31,7 +31,10 @@ export function run(
   handlers: {
     start: (total: number) => void;
     progress: (
-      event: Pick<Progress, "case" | "seed" | "time" | "done" | "total">,
+      event: Pick<
+        Progress,
+        "case" | "seed" | "time" | "done" | "total" | "active"
+      >,
     ) => void;
     result: (row: RecordRow) => void;
     end: (status: "已完成" | "已中断" | "已停止", error?: string) => void;
@@ -42,43 +45,58 @@ export function run(
       location.host +
       "/val/ws",
   );
-  let worker: Worker | undefined,
-    timer = 0,
-    ended = false;
+  // Allocate a fresh interpreter for every trial, including when a slot is
+  // reused. The server only sees slot-tagged commands, never the source.
+  const workers = new Map<number, { engine: Worker; timer: number }>();
+  let ended = false,
+    stopping = false;
+  function release(slot: number) {
+    const worker = workers.get(slot);
+    if (!worker) return;
+    window.clearTimeout(worker.timer);
+    worker.engine.terminate();
+    workers.delete(slot);
+  }
   function finish(status: "已完成" | "已中断" | "已停止", error?: string) {
     if (ended) return;
     ended = true;
-    window.clearTimeout(timer);
-    worker?.terminate();
+    for (const slot of workers.keys()) release(slot);
     ws.close();
     handlers.end(status, error);
   }
-  function timeout(ms: number) {
-    clearTimeout(timer);
-    timer = window.setTimeout(
+  function dispatch(slot: number, payload: unknown, ms: number) {
+    const worker = workers.get(slot);
+    if (!worker) throw Error("未找到本局 Python 解释器");
+    window.clearTimeout(worker.timer);
+    worker.timer = window.setTimeout(
       () => finish("已中断", "脚本初始化或单步计算超时"),
       ms,
     );
+    worker.engine.postMessage(payload);
   }
-  function begin() {
-    worker?.terminate();
+  function begin(slot: number) {
+    release(slot);
     const engine = new Worker("/algorithm.js");
-    worker = engine;
-    engine.onerror = (e) =>
-      finish("已中断", e.message || "Python 环境加载失败");
+    const worker = { engine, timer: 0 };
+    workers.set(slot, worker);
+    engine.onerror = (e) => {
+      if (workers.get(slot) === worker)
+        finish("已中断", e.message || "Python 环境加载失败");
+    };
     engine.onmessage = ({ data }) => {
-      if (ended || worker !== engine) return;
-      window.clearTimeout(timer);
+      if (ended || workers.get(slot) !== worker) return;
+      window.clearTimeout(worker.timer);
       if (data.error) finish("已中断", String(data.error));
       else if (ws.readyState === WebSocket.OPEN)
         ws.send(
           JSON.stringify(
-            data.ready ? { ready: true } : { commands: data.commands },
+            data.ready
+              ? { slot, ready: true }
+              : { slot, commands: data.commands },
           ),
         );
     };
-    timeout(45000);
-    engine.postMessage({ code });
+    dispatch(slot, { code }, 45000);
   }
   ws.onopen = () => ws.send(JSON.stringify(job));
   ws.onclose = () => finish("已中断", "连接中断，已完成的回合仍可回放");
@@ -96,13 +114,13 @@ export function run(
           handlers.progress(m);
           break;
         case "init":
-          begin();
+          if (!stopping) begin(m.slot);
           break;
         case "step":
-          timeout(2500);
-          worker!.postMessage(m.state);
+          if (!stopping) dispatch(m.slot, m.state, 2500);
           break;
         case "result":
+          release(m.slot);
           handlers.result(m.row);
           break;
         case "complete":
@@ -120,8 +138,10 @@ export function run(
     }
   };
   return () => {
-    if (ws.readyState === WebSocket.OPEN)
-      ws.send(JSON.stringify({ type: "stop" }));
-    finish("已停止");
+    if (ended || stopping) return;
+    if (ws.readyState !== WebSocket.OPEN) return finish("已停止");
+    stopping = true;
+    for (const slot of workers.keys()) release(slot);
+    ws.send(JSON.stringify({ type: "stop" }));
   };
 }

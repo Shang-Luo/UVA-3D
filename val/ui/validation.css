@@ -1,5 +1,5 @@
 .validation {
-  --left: clamp(272px, 21vw, 326px);
+  --left: clamp(294px, 22vw, 332px);
   --right: clamp(288px, 22vw, 344px);
   --pad-v: 18px;
 }
@@ -25,13 +25,21 @@
 .validation .instrument {
   grid-column: 3;
 }
+.controls-pair {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .validation .guard {
   font-weight: 500;
   color: #c3ced9;
-  gap: 8px;
+  white-space: nowrap;
+  gap: 6px;
+  padding: 0 4px;
 }
 .guard i {
   display: block;
+  flex: none;
   position: relative;
   width: 34px;
   height: 19px;
@@ -173,17 +181,60 @@
   width: 100%;
   justify-content: flex-start;
 }
-.validation .launch .guard {
-  padding: 0 2px;
+.validation .launch .controls-pair {
+  display: grid;
+  grid-template-columns: 1fr 1.12fr;
   margin: -3px 0 9px;
+}
+.validation .launch .guard {
+  padding: 0;
+  font-size: 13px;
   min-height: 28px;
 }
-.validation .launch .guard[aria-checked="true"] span {
-  color: var(--green);
+.validation .launch .guard i {
+  margin-left: auto;
 }
-.validation .launch .plain-button {
-  margin-top: 8px;
-  color: #d3dce8;
+.run-settings {
+  display: grid;
+  grid-template-columns: 1fr 1.12fr;
+  gap: 10px;
+  margin-top: 12px;
+}
+.run-settings label {
+  color: #aab9c9;
+  font-size: 12px;
+  min-width: 0;
+}
+.run-settings :is(select, span) {
+  display: flex;
+  align-items: center;
+  margin-top: 5px;
+  height: 34px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 9px;
+  border: 1px solid #364353;
+  background: #111820;
+  border-radius: 7px;
+  font-size: 13px;
+  color: #e2eaf3;
+}
+.run-settings span:focus-within,
+.run-settings select:focus {
+  border-color: var(--green);
+}
+.run-settings input {
+  min-width: 0;
+  flex: 1;
+  background: none;
+  border: none;
+  padding: 0;
+  outline: none;
+  color: var(--text);
+}
+.run-settings span {
+  color: #9eafbd;
+  gap: 4px;
 }
 .launch button span {
   margin-left: auto;
@@ -262,16 +313,60 @@
   background: #182c2d;
   border-color: #305854;
 }
+.group-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 7px;
+}
 .validation .group-head {
   display: flex;
+  flex: 1;
+  min-width: 0;
   justify-content: flex-start;
-  gap: 9px;
-  width: 100%;
-  padding: 0 9px;
-  min-height: 39px;
-  text-align: left;
+  gap: 6px;
+  padding: 0 2px 0 9px;
+  min-height: 42px;
   color: #cbd7e5;
-  border-radius: 7px;
+}
+.group-head span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.group-head :is(svg, small) {
+  flex: none;
+}
+.validation .case-action {
+  min-height: 28px;
+  border: 1px solid #385456;
+  background: #1a3133;
+  color: #76e5cc;
+  font-size: 12px;
+  gap: 5px;
+  padding: 0 9px;
+  border-radius: 6px;
+}
+.validation .case-action svg {
+  width: 13px;
+  height: 13px;
+}
+.validation .case-action.retry {
+  background: #23313c;
+  border-color: #3a5064;
+  color: #bad6ee;
+}
+.validation .case-action:enabled:hover {
+  border-color: #6ae1c4;
+  background: #224640;
+  color: #b2ffee;
+}
+.validation .group-line .case-action {
+  min-width: 64px;
+  padding: 0 7px;
+  min-height: 26px;
+}
+.validation .group-line .retry svg {
+  display: none;
 }
 .group-head svg {
   color: #9bafc2;
@@ -304,26 +399,37 @@
 }
 .cells {
   display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
 }
 .validation .cells .square {
   padding: 0;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   aspect-ratio: 1;
+  gap: 3px;
   width: 100%;
-  border-radius: 4px;
+  border-radius: 6px;
   border: 1px solid #455862;
   background: #2c3b43;
   color: #9eafbd;
   font:
-    10px/1 ui-monospace,
+    11px/1 ui-monospace,
     monospace;
   opacity: 1;
 }
+.validation .square b {
+  font:
+    700 13px/1 ui-monospace,
+    monospace;
+}
+.validation .square:not(.pending) span {
+  opacity: 0.84;
+}
 .validation .square svg {
-  width: 72%;
-  height: 72%;
+  width: 15px;
+  height: 15px;
   stroke-width: 2.8;
 }
 .validation .square.pending {
@@ -338,6 +444,16 @@
   color: #491c25;
   background: #fa827a;
   border-color: #ffada2;
+}
+.validation .square.timeout {
+  background: #050608;
+  color: #f1f4fb;
+  border-color: #586471;
+}
+.validation .square.other {
+  background: #5a4022;
+  color: #ffcd87;
+  border-color: #a97139;
 }
 .validation .square.current {
   background: #1c4265;
@@ -369,8 +485,12 @@
   border-radius: 2px;
   background: #57ddaf;
 }
-.cell-caption span + span i {
+.cell-caption span:nth-child(2) i {
   background: #f48782;
+}
+.cell-caption span:nth-child(3) i {
+  background: #050608;
+  outline: 1px solid #8695a4;
 }
 .validation .branch {
   padding: 11px 17px;
@@ -383,16 +503,42 @@
   padding: 0 11px;
   gap: 10px;
 }
-.validation .flight-head .collapse,
 .validation .scene-tools a {
   min-height: 32px;
   min-width: 32px;
   padding: 0;
   color: #9dafc0;
 }
-.validation .collapse svg {
-  height: 19px;
-  width: 19px;
+.validation .fold-handle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 56px;
+  padding: 0;
+  z-index: 8;
+  background: #131d27f2;
+  border: 1px solid #45515c;
+  color: #d3dfeb;
+  box-shadow: 0 2px 9px #0002;
+}
+.validation .fold-handle:hover {
+  color: var(--green);
+  background: #223137;
+}
+.validation .fold-handle svg {
+  width: 18px;
+  height: 18px;
+}
+.validation .fold-left {
+  left: 0;
+  border-left: none;
+  border-radius: 0 9px 9px 0;
+}
+.validation .fold-right {
+  right: 0;
+  border-right: none;
+  border-radius: 9px 0 0 9px;
 }
 .title-lab {
   gap: 8px;
@@ -405,16 +551,45 @@
   margin-left: auto;
   gap: 7px;
 }
-.preview-label {
-  background: #273540;
-  color: #adbed0;
-  font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 5px;
-}
 .validation .flight-head .stepper button {
   min-height: 28px;
 }
+.validation .flight-head .case-action {
+  min-height: 30px;
+}
+@media (max-width: 540px), (min-width: 1001px) and (max-width: 1100px) {
+  .validation .flight-head .case-action {
+    padding: 0 7px;
+  }
+  .validation .flight-head .case-action svg:not(.spin) {
+    display: none;
+  }
+  .validation .flight-head .stepper {
+    gap: 1px;
+  }
+  .validation .flight-head:has(.scene-tools input) .case-action span {
+    display: none;
+  }
+  .validation .flight-head:has(.scene-tools input) .case-action svg {
+    display: block;
+  }
+}
+@media (max-width: 390px) {
+  .validation .flight-head .stepper button {
+    display: none;
+  }
+  .validation .flight-head .case-action {
+    font-size: 11px;
+  }
+  .validation .scene-tools button {
+    font-size: 11px;
+    padding: 0 4px;
+  }
+  .validation .scene-tools button svg {
+    display: none;
+  }
+}
+
 .idle-bar {
   padding: 0 19px;
   gap: 12px;
@@ -431,9 +606,6 @@
 }
 .idle-bar small {
   margin-top: 3px;
-}
-.idle-bar button {
-  margin-left: auto;
 }
 .idle-icon {
   border-radius: 11px;
@@ -596,7 +768,7 @@
     transform: rotate(360deg);
   }
 }
-@media (max-height: 800px) {
+@media (max-height: 880px) {
   .validation {
     --pad-v: 15px;
   }
@@ -613,9 +785,6 @@
   .validation .case-title {
     padding-block: 7px;
   }
-  .validation .branch {
-    padding-block: 7px;
-  }
   .validation .source {
     padding: 7px 10px;
   }
@@ -628,14 +797,14 @@
 }
 @media (max-width: 1150px) {
   .validation {
-    --left: 256px;
+    --left: 274px;
     --right: 264px;
     --pad-v: 14px;
   }
   .chart-wrap {
     gap: 13px;
   }
-  .validation .idle-bar button {
+  .validation .guard svg {
     display: none;
   }
 }
@@ -679,11 +848,8 @@
     display: flex;
     margin-left: auto;
   }
-  .validation .idle-bar .plain-button {
-    display: flex;
-  }
   .validation .case-panel .mobile-dismiss,
-  .validation .overview .mobile-dismiss {
+  .validation .instrument .mobile-dismiss {
     display: flex;
   }
   .validation .branch span:last-child {
@@ -691,11 +857,7 @@
   }
 }
 @media (max-width: 760px) {
-  .validation .lab-head .guard {
-    gap: 5px;
-    font-size: 12px;
-    padding: 0 6px;
-  }
+  .validation .lab-head .controls-pair,
   .validation .guard svg,
   .validation .engine,
   .validation .lab-head .to-app {
@@ -721,7 +883,6 @@
     gap: 0;
   }
   .validation .flight-head .stepper button {
-    display: flex;
     width: 20px;
   }
   .validation .idle-bar {
@@ -747,10 +908,6 @@
 @media (max-width: 480px) {
   .validation .lab-head h1 {
     font-size: 13px;
-  }
-  .validation .idle-bar .plain-button {
-    font-size: 12px;
-    padding: 0 9px;
   }
   .validation .idle-bar small {
     max-width: 52vw;
@@ -807,6 +964,25 @@
     padding: 0 6px;
   }
   .validation .back-sim span {
+    display: none;
+  }
+}
+
+@media (max-height: 880px) {
+  .validation .run-settings {
+    margin-top: 8px;
+  }
+  .validation .run-settings :is(select, span) {
+    height: 30px;
+    margin-top: 3px;
+  }
+  .validation .group-line .case-action {
+    min-height: 24px;
+  }
+  .validation .scene-groups {
+    min-height: 140px;
+  }
+  .validation .branch {
     display: none;
   }
 }

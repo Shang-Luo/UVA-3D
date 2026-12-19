@@ -28,7 +28,7 @@ def _limit(vector, maximum):
     return vector * min(1.0, maximum / max(1e-9, float(np.linalg.norm(vector))))
 
 
-def _nominal(action, obs, previous):
+def _desired(action, obs):
     desired = np.zeros(3, dtype=np.float32)
     if obs.locked:
         body = np.asarray(action, dtype=np.float32).copy()
@@ -45,15 +45,26 @@ def _nominal(action, obs, previous):
         # Pitch and roll can redistribute the body limits across ENU axes.
         desired[:2] = _limit(desired[:2], MAX_XY)
         desired[2] = np.clip(desired[2], -MAX_Z, MAX_Z)
+    return desired
 
+
+def _slew(desired, previous):
+    """Bound the change in ENU velocity from the last dispatched command."""
     delta = desired - previous
     delta[:2] = _limit(delta[:2], STEP * ACC_XY)
     delta[2] = np.clip(delta[2], -STEP * ACC_Z, STEP * ACC_Z)
-    command = previous + delta
+    return previous + delta
+
+
+def _approach(command, obs):
     if obs.locked:
         remaining = max(0.0, obs.distance - 0.5 * obs.radius)
         command = _limit(command, math.sqrt(2 * min(ACC_XY, ACC_Z) * remaining))
     return command
+
+
+def _nominal(action, obs, previous):
+    return _approach(_slew(_desired(action, obs), previous), obs)
 
 
 def _brake_time_factor(speed, direction):

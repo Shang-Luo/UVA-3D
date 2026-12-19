@@ -1,10 +1,9 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useRef, useState, useEffect } from "react";
 import {
   Activity,
   ArrowDownToLine,
   Box,
   ChartNoAxesCombined,
-  Check,
   ChevronDown,
   ChevronRight,
   CircleCheck,
@@ -43,6 +42,7 @@ import {
   type Settings,
   type Results,
   outcome,
+  verdict,
   pad,
 } from "./data";
 import { Modal } from "./telemetry";
@@ -69,6 +69,27 @@ export const icons: Record<string, typeof Box> = {
   speed: Activity,
   editor: Flag,
 };
+
+const variations: Record<string, string> = {
+  empty: "无障碍，起终点水平距离为 4–14 m。",
+  pillar: "单柱的直径为 1.3–2.2 m，每局改变柱子相对航线的位置。",
+  gate: "门宽为 2.4–3.4 m，门心向航线左侧或右侧偏移 1.4–2.8 m。",
+  forest:
+    "4 排共 20 根柱子，位置、直径和高度随种子变化。航程水平距离为 22–26 m。",
+  scripted:
+    "另一架无人机从左侧或右侧横穿，也可能迎面飞来。双方的飞行高度也会变化。",
+};
+function scenarioNote(group: Scenario) {
+  if (group.fixed) return "固定地图，只运行 1 个测试点。";
+  const source = group.id === "validation" ? "模型验证集" : "随机场景";
+  return (
+    source +
+    "从种子 " +
+    group.seed +
+    " 起，每个编号递增 1。" +
+    variations[group.course]
+  );
+}
 
 export function Parameters({
   options,
@@ -120,9 +141,121 @@ export function Parameters({
   );
 }
 
+export function SceneButton({
+  group,
+  completed,
+  running,
+  disabled,
+  run,
+  current = false,
+}: {
+  group: Scenario;
+  completed: boolean;
+  running: boolean;
+  disabled: boolean;
+  run: (scope: string) => void;
+  current?: boolean;
+}) {
+  const text = running
+    ? "验证中"
+    : completed
+      ? "重新验证"
+      : current
+        ? "验证当前场景"
+        : "验证";
+  const label = current ? text : text + group.label;
+  return (
+    <button
+      className={"case-action" + (completed ? " retry" : "")}
+      disabled={disabled}
+      onClick={() => run(group.id)}
+      aria-label={label}
+      title={text + " · " + group.label + " · " + group.count + " 局"}
+    >
+      {running ? (
+        <LoaderCircle className="spin" />
+      ) : completed ? (
+        <RefreshCw />
+      ) : (
+        <Play fill="currentColor" />
+      )}
+      <span>{text}</span>
+    </button>
+  );
+}
+
+function RunSettings({
+  options,
+  configure,
+  locked,
+}: {
+  options: Settings;
+  configure: (s: Settings) => void;
+  locked: boolean;
+}) {
+  return (
+    <div className="run-settings">
+      <label>
+        并行验证数
+        <select
+          value={options.parallel}
+          aria-label="并行验证数"
+          disabled={locked}
+          onChange={(e) =>
+            configure({ ...options, parallel: +e.currentTarget.value })
+          }
+        >
+          {Array.from({ length: 8 }, (_, i) => (
+            <option value={i + 1} key={i}>
+              {i + 1} 路
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        最大模拟时间
+        <span>
+          <input
+            type="number"
+            aria-label="最大模拟时间"
+            min={1}
+            max={300}
+            step={1}
+            key={options.seconds}
+            defaultValue={options.seconds}
+            list="trial-times"
+            disabled={locked}
+            title="每局最多 1 至 300 仿真秒"
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+            onBlur={(e) => {
+              const value = e.currentTarget.valueAsNumber;
+              const seconds = Number.isFinite(value)
+                ? Math.max(1, Math.min(300, Math.round(value)))
+                : options.seconds;
+              e.currentTarget.value = String(seconds);
+              if (seconds !== options.seconds)
+                configure({ ...options, seconds });
+            }}
+          />
+          秒
+        </span>
+        <datalist id="trial-times">
+          {[5, 10, 15, 30, 60, 90, 120, 180, 240, 300].map((s) => (
+            <option key={s} value={s} />
+          ))}
+        </datalist>
+      </label>
+    </div>
+  );
+}
+
 export function LeftPanel({
+  batch,
   guard,
-  seconds,
+  options,
+  configure,
   models,
   model,
   select,
@@ -143,8 +276,10 @@ export function LeftPanel({
   close,
   settings,
 }: {
+  batch: number;
   guard: ReactNode;
-  seconds: number;
+  options: Settings;
+  configure: (s: Settings) => void;
   models: Algorithm[];
   model: Algorithm;
   select: (a: Algorithm) => void;
@@ -167,17 +302,52 @@ export function LeftPanel({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [fold, setFold] = useState<string>();
+  const current = busy ? (progress?.active ?? []) : [];
+  const list = useRef<HTMLDivElement>(null);
   const now = groups.find((g) => g.id === progress?.case);
   const disabled = locked || !!model.error;
   const done = progress?.done ?? 0;
   const n = progress?.total ?? total;
   const progressValue = Math.min(
     n,
-    done + (busy && progress ? progress.time / seconds : 0),
+    done + current.reduce((sum, t) => sum + t.time / options.seconds, 0),
   );
   const ratio = (100 * progressValue) / n;
   const [tab, setTab] = useState<boolean | null>(null);
   const fixed = tab ?? group.fixed;
+  const initialList = useRef(true);
+  useEffect(() => {
+    setFold(undefined);
+    setTab(null);
+  }, [batch]);
+  useEffect(() => {
+    // On first visit show the list from its beginning, even when a long
+    // default group is expanded below the fold.
+    if (initialList.current) {
+      initialList.current = false;
+      if (!active) return;
+    }
+    const chosen = list.current?.querySelector<HTMLElement>(".chosen");
+    if (!chosen || !list.current || fold === group.id) return;
+    const viewport = list.current.getBoundingClientRect();
+    const bounds = chosen.getBoundingClientRect();
+    if (bounds.top < viewport.top || bounds.bottom > viewport.bottom) {
+      const offset = Math.min(
+        bounds.top - viewport.top,
+        bounds.bottom - viewport.bottom,
+      );
+      // Scroll by whole rows so the scene at the top remains legible.
+      let first = chosen;
+      while (
+        first.previousElementSibling instanceof HTMLElement &&
+        first.previousElementSibling.getBoundingClientRect().top >=
+          viewport.top + offset
+      )
+        first = first.previousElementSibling;
+      list.current.scrollTop +=
+        first.getBoundingClientRect().top - viewport.top;
+    }
+  }, [fixed, group.id, fold, group.count, batch]);
   return (
     <aside className="case-panel">
       <div className="algorithms">
@@ -284,37 +454,29 @@ export function LeftPanel({
       <div className="launch">
         {guard}
         {busy ? (
-          <button className="abort" onClick={stop}>
+          <button key="stop" className="abort" onClick={stop}>
             <Square fill="currentColor" />
             停止验证
           </button>
         ) : (
-          <>
-            <button
-              className="primary"
-              disabled={disabled}
-              onClick={() => run("all")}
-              aria-label="全部验证"
-            >
-              <Play fill="currentColor" />
-              全部验证<span>{total} 局</span>
-            </button>
-            <button
-              className="plain-button"
-              disabled={disabled}
-              onClick={() => run(group.id)}
-              aria-label="验证当前场景"
-              title={"验证" + group.label}
-            >
-              <ScanLine />
-              验证当前场景<span>{group.count} 局</span>
-            </button>
-          </>
+          <button
+            key="start"
+            className="primary"
+            disabled={disabled}
+            onClick={() => run("all")}
+            aria-label="全部验证"
+          >
+            <Play fill="currentColor" />
+            全部验证<span>{total} 局</span>
+          </button>
         )}
+        <RunSettings {...{ options, configure, locked }} />
         <div className="progress-label">
           <span>
             {busy && now
-              ? now.label + " · " + progress!.time.toFixed(1) + " s"
+              ? current.length > 1
+                ? current.length + " 路并行 · " + ratio.toFixed(1) + "%"
+                : now.label + " · " + progress!.time.toFixed(1) + " s"
               : (progress?.status ?? "等待验证")}
           </span>
           <span>
@@ -322,11 +484,6 @@ export function LeftPanel({
           </span>
         </div>
         <progress aria-label="验证进度" value={progressValue} max={n} />
-        {busy && (
-          <small>
-            种子 {progress?.seed} · {ratio.toFixed(1)}%
-          </small>
-        )}
       </div>
       <div className="case-title">
         <h3>测试场景</h3>
@@ -342,7 +499,7 @@ export function LeftPanel({
           平台预设
         </button>
       </div>
-      <div className="scene-groups">
+      <div className="scene-groups" ref={list}>
         {groups
           .filter((g) => g.fixed === fixed)
           .map((g) => {
@@ -351,56 +508,67 @@ export function LeftPanel({
             const expanded = selected && fold !== g.id;
             const rows = results[g.id] ?? [];
             const passed = rows.filter((r) => r.success).length;
-            const working = busy && now?.id === g.id;
+            const bySeed = new Map(rows.map((r) => [r.seed, r]));
+            const runningSeeds = new Set(
+              current.filter((t) => t.case === g.id).map((t) => t.seed),
+            );
+            const working =
+              busy && (runningSeeds.size > 0 || progress?.scope === g.id);
             return (
               <div className={"group" + (selected ? " chosen" : "")} key={g.id}>
                 {g.id === "speed" && (
                   <div className="extra-title">单独验证</div>
                 )}
-                <button
-                  className="group-head"
-                  aria-label={g.label}
-                  aria-expanded={expanded}
-                  onClick={() => {
-                    if (selected) setFold(expanded ? g.id : undefined);
-                    else {
-                      setFold(undefined);
-                      pick(g, rows[0]);
-                    }
-                  }}
-                >
-                  <Icon />
-                  <span>{g.label}</span>
-                  {working ? (
-                    <LoaderCircle className="spin" />
-                  ) : (
+                <div className="group-line">
+                  <button
+                    className="group-head"
+                    aria-label={g.label}
+                    title={scenarioNote(g)}
+                    aria-expanded={expanded}
+                    onClick={() => {
+                      if (selected) setFold(expanded ? g.id : undefined);
+                      else {
+                        setFold(undefined);
+                        pick(g, bySeed.get(g.seed) ?? rows[0]);
+                      }
+                    }}
+                  >
+                    <Icon />
+                    <span>{g.label}</span>
                     <small
                       className={
-                        rows.length
-                          ? passed === rows.length
-                            ? "ok"
-                            : "bad"
-                          : ""
+                        rows.length && passed !== rows.length ? "bad" : ""
                       }
                     >
                       {rows.length
-                        ? passed + " / " + rows.length
+                        ? passed + "/" + rows.length
                         : g.count + " 局"}
                     </small>
-                  )}
-                  {expanded ? <ChevronDown /> : <ChevronRight />}
-                </button>
+                    {expanded ? <ChevronDown /> : <ChevronRight />}
+                  </button>
+                  <SceneButton
+                    group={g}
+                    completed={rows.length === g.count}
+                    disabled={disabled}
+                    running={working}
+                    run={run}
+                  />
+                </div>
                 {expanded && (
                   <div className="result-block">
                     <div className="cells">
                       {Array.from({ length: g.count }, (_, i) => {
-                        const r = rows[i],
-                          running = working && progress?.seed === g.seed + i;
+                        const r = bySeed.get(g.seed + i),
+                          running = runningSeeds.has(g.seed + i);
                         const label =
                           "第 " +
                           (i + 1) +
                           " 局 · " +
-                          (r ? outcome(r) : running ? "验证中" : "待验证");
+                          (r
+                            ? verdict(r) + " · " + outcome(r)
+                            : running
+                              ? "验证中"
+                              : "待验证");
                         return (
                           <button
                             key={i}
@@ -409,7 +577,11 @@ export function LeftPanel({
                               (r
                                 ? r.success
                                   ? "pass"
-                                  : "fail"
+                                  : r.collision
+                                    ? "fail"
+                                    : r.timeout
+                                      ? "timeout"
+                                      : "other"
                                 : running
                                   ? "current"
                                   : "pending")
@@ -429,29 +601,28 @@ export function LeftPanel({
                             disabled={!r}
                             onClick={() => r && pick(g, r)}
                           >
+                            <span>{pad(i + 1)}</span>
                             {r ? (
-                              r.success ? (
-                                <Check />
-                              ) : (
-                                <X />
-                              )
+                              <b>{verdict(r)}</b>
                             ) : running ? (
                               <LoaderCircle className="spin" />
-                            ) : (
-                              pad(i + 1)
-                            )}
+                            ) : null}
                           </button>
                         );
                       })}
                     </div>
                     <div className="cell-caption">
-                      <span>
+                      <span title="通过">
                         <i />
-                        到达 {passed}
+                        AC {passed}
                       </span>
-                      <span>
+                      <span title="碰撞">
                         <i />
-                        失败 {rows.length - passed}
+                        WA {rows.filter((r) => r.collision).length}
+                      </span>
+                      <span title="超时">
+                        <i />
+                        TLE {rows.filter((r) => r.timeout).length}
                       </span>
                       <span>
                         {rows.length} / {g.count}
@@ -585,7 +756,12 @@ export function Summary({
           <dd className={options.safety ? "ok" : "warn"}>
             {options.safety ? "已开启" : "已关闭"}
           </dd>
+          <dt>变化率限制</dt>
+          <dd className={options.rate_limit ? "ok" : ""}>
+            {options.rate_limit ? "已开启" : "已关闭"}
+          </dd>
         </dl>
+        <p className="hint">{scenarioNote(group)}</p>
         <p className="hint">
           {options.safety
             ? "传感器检测到风险时，安全层可降低或暂停速度指令。"
@@ -611,18 +787,22 @@ export function Report({
   close: () => void;
   pick: (g: Scenario, r?: RecordRow) => void;
 }) {
-  const all = groups.flatMap((g) => results[g.id] ?? []);
+  const all = groups.flatMap((g) =>
+    [...(results[g.id] ?? [])].sort((a, b) => a.seed - b.seed),
+  );
   function csv() {
     const table = [
       [
         "场景",
         "种子",
+        "判定",
         "结果",
         "时间 (s)",
         "已过航点",
         "航程 (m)",
         "干预步数",
         "程序干预",
+        "变化率限制",
         "算法 SHA-256",
         "批次",
         "回合索引",
@@ -630,12 +810,14 @@ export function Report({
       ...all.map((r) => [
         groups.find((g) => g.id === r.case)!.label,
         r.seed,
+        verdict(r),
         outcome(r),
         r.time,
         r.passed,
         r.route_length,
         r.interventions,
         options.safety ? "开启" : "关闭",
+        options.rate_limit ? "开启" : "关闭",
         model.sha256,
         r.run,
         r.index,
@@ -656,6 +838,7 @@ export function Report({
       <div className="pop-body">
         <p className="description">
           {model.name}　·　程序干预{options.safety ? "开启" : "关闭"}
+          　·　变化率限制{options.rate_limit ? "开启" : "关闭"}
           　·　每局最多 {options.seconds} s　·　已完成 {all.length} 局
         </p>
         <div className="table-wrap">

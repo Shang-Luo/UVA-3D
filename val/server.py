@@ -27,7 +27,7 @@ from .catalog import (
     plan,
     preview,
 )
-from .flight import Flight
+from .parallel import policy_bytes, simulator
 from .weights import install
 
 LOG = logging.getLogger("uvicorn.error")
@@ -91,7 +91,7 @@ async def native(path):
 
 
 @asynccontextmanager
-async def controller(ws, path, network, incoming):
+async def controller(send, path, network, incoming, slot):
     if network is not None:
         yield None
     elif path is not None:
@@ -100,7 +100,7 @@ async def controller(ws, path, network, incoming):
     else:
 
         async def exchange(kind, timeout, **data):
-            await ws.send_json({"type": kind, **data})
+            await send({"type": kind, "slot": slot, **data})
             return check_reply(await asyncio.wait_for(incoming.get(), timeout))
 
         async def callback(state):
@@ -111,7 +111,7 @@ async def controller(ws, path, network, incoming):
         yield callback
 
 
-async def evaluate(ws, request, library, runs, incoming):
+async def evaluate(send, request, library, runs, incoming):
     if re.fullmatch(r"browser-[a-f0-9]{64}", request.algorithm):
         if not request.browser_name.lower().endswith(".py"):
             raise ValueError("请选择 .py 文件")
@@ -126,6 +126,8 @@ async def evaluate(ws, request, library, runs, incoming):
         meta, path, network = await asyncio.to_thread(
             library.resolve, request.algorithm
         )
+    if request.rate_limit is None:
+        request.rate_limit = network is not None
     jobs = plan(request, meta)
     run_id = uuid4().hex
     target = runs / run_id
@@ -138,38 +140,79 @@ async def evaluate(ws, request, library, runs, incoming):
         "rows": [],
     }
     store(target / "report.json", manifest)
-    await ws.send_json({"type": "started", "id": run_id, "total": len(jobs)})
-    for index, job in enumerate(jobs):
-        key, _, seed = job
-        if (
-            path
-            and not network
-            and sha256(path.read_bytes()).hexdigest() != meta["sha256"]
-        ):
-            raise ValueError("算法内容发生变化，请重新选择")
-        current = {"case": key, "seed": seed, "done": index, "total": len(jobs)}
-        await ws.send_json(dict(type="progress", time=0, **current))
-        flight = await asyncio.to_thread(Flight, job, request, meta, network)
-        updated = monotonic()
-        async with controller(ws, path, network, incoming) as step:
-            while True:
-                commands = (
-                    await step(flight.state) if step and flight.valid[0] else None
-                )
-                if await asyncio.to_thread(flight.advance, commands):
-                    break
-                if monotonic() - updated >= 0.18:
-                    updated = monotonic()
-                    await ws.send_json(
-                        dict(type="progress", time=flight.time, **current)
+    total = len(jobs)
+    width = min(request.parallel, total)
+    await send({"type": "started", "id": run_id, "total": total, "parallel": width})
+    pending = enumerate(jobs)
+    active = {}
+    report_lock = asyncio.Lock()
+    weights = await asyncio.to_thread(policy_bytes, network) if width > 1 else None
+    completed = 0
+
+    async def progress(current):
+        await send(
+            {
+                "type": "progress",
+                **current,
+                "done": completed,
+                "total": total,
+                "active": list(active.values()),
+            }
+        )
+
+    async def worker(slot):
+        nonlocal completed
+        async with simulator(request, meta, network, weights, width) as tick:
+            for index, job in pending:
+                key, _, seed = job
+                if (
+                    path
+                    and not network
+                    and sha256(path.read_bytes()).hexdigest() != meta["sha256"]
+                ):
+                    raise ValueError("算法内容发生变化，请重新选择")
+                current = {"index": index, "case": key, "seed": seed, "time": 0}
+                active[slot] = current
+                await progress(current)
+                state, _, _ = await tick(job=job)
+                updated = monotonic()
+                async with controller(
+                    send, path, network, incoming[slot], slot
+                ) as step:
+                    while True:
+                        commands = (
+                            await step(state) if step and state is not None else None
+                        )
+                        state, elapsed, trace = await tick(commands=commands)
+                        if trace is not None:
+                            break
+                        if monotonic() - updated >= 0.18:
+                            updated = monotonic()
+                            current["time"] = elapsed
+                            await progress(current)
+                row = {**trace["stats"], "run": run_id, "index": index}
+                await asyncio.to_thread(store, target / f"{index}.json", trace)
+                del trace
+                # Completion order can differ from the plan. Persist the original
+                # index in each replay and serialize updates to the shared report.
+                async with report_lock:
+                    manifest["rows"].append(row)
+                    manifest["rows"].sort(key=lambda item: item["index"])
+                    await asyncio.to_thread(store, target / "report.json", manifest)
+                    del active[slot]
+                    completed += 1
+                    await send(
+                        {"type": "result", "row": row, "slot": slot, "done": completed}
                     )
-        trace = flight.result()
-        row = dict(**trace["stats"], run=run_id, index=index)
-        await asyncio.to_thread(store, target / f"{index}.json", trace)
-        manifest["rows"].append(row)
-        await asyncio.to_thread(store, target / "report.json", manifest)
-        await ws.send_json({"type": "result", "row": row})
-    await ws.send_json({"type": "complete"})
+
+    tasks = [asyncio.create_task(worker(i)) for i in range(width)]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    await send({"type": "complete"})
 
 
 async def session(ws, library, runs):
@@ -177,7 +220,12 @@ async def session(ws, library, runs):
     if len(first) > 262144:
         raise ValueError("验证配置过大")
     req = Request.model_validate_json(first)
-    incoming = asyncio.Queue(maxsize=1)
+    incoming = [asyncio.Queue(maxsize=1) for _ in range(req.parallel)]
+    write_lock = asyncio.Lock()
+
+    async def send(message):
+        async with write_lock:
+            await ws.send_json(message)
 
     async def listen():
         while True:
@@ -187,12 +235,18 @@ async def session(ws, library, runs):
             msg = check_reply(json.loads(data))
             if msg.get("type") == "stop":
                 return
-            if not req.algorithm.startswith("browser-") or incoming.full():
-                raise ValueError("未知验证操作")
-            incoming.put_nowait(msg)
+            slot = msg.get("slot", 0 if req.parallel == 1 else None)
+            if (
+                not req.algorithm.startswith("browser-")
+                or type(slot) is not int
+                or not 0 <= slot < len(incoming)
+                or incoming[slot].full()
+            ):
+                raise ValueError("未知验证操作或并行编号")
+            incoming[slot].put_nowait(msg)
 
     listener = asyncio.create_task(listen())
-    runner = asyncio.create_task(evaluate(ws, req, library, runs, incoming))
+    runner = asyncio.create_task(evaluate(send, req, library, runs, incoming))
     try:
         done, _ = await asyncio.wait(
             [runner, listener], return_when=asyncio.FIRST_COMPLETED
@@ -201,7 +255,9 @@ async def session(ws, library, runs):
             await runner
         else:
             await listener
-            await ws.send_json({"type": "stopped"})
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+            await send({"type": "stopped"})
     finally:
         for task in [listener, runner]:
             task.cancel()

@@ -11,6 +11,7 @@ import {
   Download,
   FileJson2,
   Focus,
+  Gauge,
   Layers,
   LoaderCircle,
   LocateFixed,
@@ -18,10 +19,6 @@ import {
   Minimize,
   Minus,
   Orbit,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
   Plus,
   Radar,
   Scan,
@@ -53,7 +50,14 @@ import {
 import { Replay } from "./flight";
 import { sourceIndex, type CloudMode } from "./cloud";
 import { browserAlgorithm, run } from "./runner";
-import { icons, LeftPanel, Parameters, Report, Summary } from "./panels";
+import {
+  icons,
+  LeftPanel,
+  Parameters,
+  Report,
+  SceneButton,
+  Summary,
+} from "./panels";
 import { Details, Modal, Telemetry, Timeline } from "./telemetry";
 import "../../src/style.css";
 import "./screen.css";
@@ -67,8 +71,10 @@ const views = [
 const mobile = () => window.innerWidth <= 1000;
 const defaults: Settings = {
   safety: true,
+  rate_limit: false,
   seed: 9000000,
   count: 20,
+  parallel: 1,
   seconds: 60,
 };
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -86,6 +92,12 @@ function remember(key: string, value: unknown) {
     /* Quota does not prevent live replay. */
   }
 }
+function rateKey(m: Algorithm) {
+  return "val.rate_limit." + (m.kind === "pt" ? "pt" : "py");
+}
+function readRateLimit(m: Algorithm) {
+  return read(rateKey(m), m.kind === "pt");
+}
 function storageKey(m: Algorithm, s: Settings) {
   return [
     "val.v1",
@@ -95,6 +107,10 @@ function storageKey(m: Algorithm, s: Settings) {
     s.seed,
     s.seconds,
     Number(s.safety),
+    // Keep legacy replays accessible under their original control settings.
+    ...(s.rate_limit === (m.kind === "pt")
+      ? []
+      : ["rate", Number(s.rate_limit)]),
   ].join(".");
 }
 const embedded =
@@ -148,7 +164,12 @@ function App({
   );
   const [opt, setOpt] = useState(() => {
     const saved = read("val.options", defaults);
-    return { ...saved, safety: launch.safety ?? saved.safety };
+    return {
+      ...defaults,
+      ...saved,
+      safety: launch.safety ?? saved.safety,
+      rate_limit: readRateLimit(model),
+    };
   });
   const groups = scenarios(catalog, model, opt);
   const total = groups.filter((g) => !g.extra).reduce((n, g) => n + g.count, 0);
@@ -157,15 +178,20 @@ function App({
   const [results, setResults] = useState(() =>
     read<Results>(storageKey(model, opt), {}),
   );
-  const [index, setIndex] = useState(0);
-  const rows = results[group.id] ?? [];
-  const row = rows[index] ?? rows[0];
+  // Completion order is not the test number. Keep the selected seed stable
+  // when a lower-numbered trial finishes later.
+  const [pickedSeed, setPickedSeed] = useState<number>();
+  const finished = results[group.id] ?? [];
+  const rows = [...finished].sort((a, b) => a.seed - b.seed);
+  const index = Math.max(
+    0,
+    rows.findIndex((r) => r.seed === (pickedSeed ?? finished[0]?.seed)),
+  );
+  const row = rows[index];
   const [progress, setProgress] = useState<Progress>();
   const busy = progress?.status === "启动中" || progress?.status === "验证中";
   const cancel = useRef<() => void>(undefined);
-  const [left, setLeft] = useState(
-    () => !mobile() && (embedded || read("val.left", true)),
-  );
+  const [left, setLeft] = useState(() => !mobile() && read("val.left", true));
   const [right, setRight] = useState(
     () => !mobile() && read("val.right", true),
   );
@@ -204,11 +230,14 @@ function App({
     setPopup(null);
     setSelected(g.id);
     remember("val.scene", g.id);
-    setIndex(r ? (results[g.id] ?? []).indexOf(r) : 0);
+    setPickedSeed(r?.seed);
     if (mobile() && r) setLeft(false);
   }
   function change(a: Algorithm, s: Settings) {
     if (busy) return;
+    if (rateKey(a) !== rateKey(model))
+      s = { ...s, rate_limit: readRateLimit(a) };
+    remember(rateKey(a), s.rate_limit);
     setError("");
     setModel(a);
     setOpt(s);
@@ -217,7 +246,7 @@ function App({
     remember("val.algorithm", a.id);
     remember("val.options", s);
     setResults(read<Results>(storageKey(a, s), {}));
-    setIndex(0);
+    setPickedSeed(undefined);
     if (selected === "validation" && !a.validation) setSelected("forest");
   }
   async function refresh() {
@@ -284,7 +313,8 @@ function App({
   function start(scope: string) {
     if (locked || cancel.current || model.error) return;
     const all = scope === "all";
-    const target = all ? groups[0] : group;
+    const target = all ? groups[0] : groups.find((g) => g.id === scope);
+    if (!target) return;
     const customScene =
       custom ?? read<Scene | undefined>("aero-scene", undefined);
     if (scope === "editor" && !customScene) {
@@ -307,7 +337,8 @@ function App({
     setProgress({
       scope,
       done: 0,
-      total: all ? total : group.count,
+      total: all ? total : target.count,
+      active: [],
       case: target.id,
       seed: target.seed,
       time: 0,
@@ -328,12 +359,13 @@ function App({
           );
           setSelected(target.id);
           remember("val.scene", target.id);
-          setIndex(0);
+          setPickedSeed(undefined);
           resetPanel((v) => v + 1);
         },
-        progress: ({ case: caseId, done, total, seed, time }) =>
+        progress: ({ case: caseId, done, total, seed, time, active }) =>
           setProgress({
             case: caseId,
+            active,
             scope,
             done,
             total,
@@ -346,11 +378,19 @@ function App({
             ...old,
             [r.case]: [...(old[r.case] ?? []), r],
           }));
-          setProgress((p) => p && { ...p, done: r.index + 1, time: 0 });
+          setProgress(
+            (p) =>
+              p && {
+                ...p,
+                done: p.done + 1,
+                active: p.active.filter((t) => t.index !== r.index),
+                time: 0,
+              },
+          );
         },
         end: (status, err) => {
           cancel.current = undefined;
-          setProgress((p) => p && { ...p, status });
+          setProgress((p) => p && { ...p, status, active: [] });
           if (err) setError(err);
         },
       },
@@ -402,6 +442,8 @@ function App({
         if (
           trace.algorithm.sha256 !== model.sha256 ||
           trace.safety !== opt.safety ||
+          (trace.rate_limit ?? trace.algorithm.kind === "pt") !==
+            opt.rate_limit ||
           trace.stats.seed !== row.seed ||
           trace.stats.case !== row.case
         )
@@ -438,6 +480,7 @@ function App({
     row,
     model.sha256,
     opt.safety,
+    opt.rate_limit,
     custom,
   ]);
   useEffect(() => {
@@ -515,19 +558,33 @@ function App({
     return () => window.removeEventListener("keydown", onKey);
   });
   const guard = (
-    <button
-      className="guard"
-      role="switch"
-      aria-checked={opt.safety}
-      aria-label="程序干预"
-      disabled={locked}
-      onClick={() => change(model, { ...opt, safety: !opt.safety })}
-      title="控制传感器避障刹车。切换后单独记录结果，平台物理规则保持生效。"
-    >
-      {opt.safety ? <ShieldCheck /> : <ShieldOff />}程序干预
-      {left && <span>{opt.safety ? "已开启" : "已关闭"}</span>}
-      <i />
-    </button>
+    <div className="controls-pair">
+      <button
+        className="guard"
+        role="switch"
+        aria-checked={opt.safety}
+        aria-label="程序干预"
+        disabled={locked}
+        onClick={() => change(model, { ...opt, safety: !opt.safety })}
+        title="控制传感器避障刹车。切换后单独记录结果，平台物理规则保持生效。"
+      >
+        {opt.safety ? <ShieldCheck /> : <ShieldOff />}程序干预
+        <i />
+      </button>
+      <button
+        className="guard"
+        role="switch"
+        aria-checked={opt.rate_limit}
+        aria-label="变化率限制"
+        disabled={locked}
+        onClick={() => change(model, { ...opt, rate_limit: !opt.rate_limit })}
+        title="每 0.1 秒，水平速度指令最多变化 0.2 m/s，垂直最多变化 0.1 m/s。关闭后仍有速度上限和物理加速度限制。"
+      >
+        <Gauge />
+        变化率限制
+        <i />
+      </button>
+    </div>
   );
   return (
     <div
@@ -618,9 +675,16 @@ function App({
           />
         )}
         <LeftPanel
-          key={panelKey}
+          batch={panelKey}
           guard={left && guard}
-          seconds={opt.seconds}
+          options={opt}
+          configure={(s) => {
+            if (s.seconds !== opt.seconds) change(model, s);
+            else {
+              setOpt(s);
+              remember("val.options", s);
+            }
+          }}
           models={
             local
               ? [local.algorithm, ...catalog.algorithms]
@@ -640,19 +704,22 @@ function App({
         />
         <main className="flight">
           <div className="flight-head">
-            <button
-              className="collapse"
-              title={left ? "收起左侧栏" : "展开左侧栏"}
-              aria-label={left ? "收起左侧栏" : "展开左侧栏"}
-              aria-expanded={left}
-              onClick={() => adjust("left")}
-            >
-              {left ? <PanelLeftClose /> : <PanelLeftOpen />}
-            </button>
             <div className="title-lab">
               <Icon />
               {group.label}
             </div>
+            <SceneButton
+              group={group}
+              completed={rows.length === group.count}
+              disabled={locked || !!model.error}
+              run={start}
+              current
+              running={
+                !!busy &&
+                (progress.scope === group.id ||
+                  progress.active.some((t) => t.case === group.id))
+              }
+            />
             {row ? (
               <div className="stepper">
                 <button
@@ -663,7 +730,7 @@ function App({
                   <ChevronLeft />
                 </button>
                 <label>
-                  {pad(index + 1)} / {group.count}
+                  {pad(row.seed - group.seed + 1)} / {group.count}
                   <select
                     value={index}
                     aria-label="切换回合"
@@ -671,7 +738,7 @@ function App({
                   >
                     {rows.map((r, i) => (
                       <option key={i} value={i}>
-                        {pad(i + 1)} · {outcome(r)} · {r.seed}
+                        {pad(r.seed - group.seed + 1)} · {outcome(r)} · {r.seed}
                       </option>
                     ))}
                   </select>
@@ -684,9 +751,7 @@ function App({
                   <ChevronRight />
                 </button>
               </div>
-            ) : (
-              <span className="preview-label">场景预览</span>
-            )}
+            ) : null}
             <div className="scene-tools">
               {group.id === "editor" && (
                 <>
@@ -705,7 +770,7 @@ function App({
                         setCustom(s);
                         setError("");
                         setResults((old) => ({ ...old, editor: [] }));
-                        setIndex(0);
+                        setPickedSeed(undefined);
                       } catch (err) {
                         setError(msg(err));
                       }
@@ -730,15 +795,6 @@ function App({
                   <Download />
                 </a>
               )}
-              <button
-                className="collapse"
-                title={right ? "收起右侧栏" : "展开右侧栏"}
-                aria-label={right ? "收起右侧栏" : "展开右侧栏"}
-                aria-expanded={right}
-                onClick={() => adjust("right")}
-              >
-                {right ? <PanelRightClose /> : <PanelRightOpen />}
-              </button>
             </div>
           </div>
           <div
@@ -747,6 +803,30 @@ function App({
             }
           >
             <div className="viewport3d" ref={host} />
+            {!full &&
+              (["left", "right"] as const).map((side) => {
+                const shown = side === "left" ? left : right;
+                const label =
+                  (shown ? "收起" : "展开") +
+                  (side === "left" ? "左" : "右") +
+                  "侧栏";
+                return (
+                  <button
+                    key={side}
+                    className={"fold-handle fold-" + side}
+                    title={label}
+                    aria-label={label}
+                    aria-expanded={shown}
+                    onClick={() => adjust(side)}
+                  >
+                    {shown === (side === "left") ? (
+                      <ChevronLeft />
+                    ) : (
+                      <ChevronRight />
+                    )}
+                  </button>
+                );
+              })}
             <div className="glass cam">
               {views.map(([name, title, I]) => (
                 <button
@@ -883,17 +963,9 @@ function App({
                       " 局 · 本局 " +
                       progress.time.toFixed(1) +
                       " s"
-                    : "选择算法后，点击左侧验证按钮开始模拟"}
+                    : "点击场景名右侧的验证按钮开始模拟"}
                 </small>
               </div>
-              <button
-                className="plain-button"
-                disabled={locked || !!model.error}
-                onClick={() => start(group.id)}
-              >
-                <Scan />
-                验证本场景
-              </button>
             </div>
           )}
         </main>
@@ -903,6 +975,7 @@ function App({
             at={at}
             seek={seek}
             script={script}
+            close={() => setRight(false)}
             details={() => dialog("details")}
           />
         ) : (
@@ -925,8 +998,8 @@ function App({
         {row && <span>种子 {row.seed}</span>}
         {busy ? (
           <span className="global-progress">
-            {activeProgress?.label}　{progress.done} / {progress.total} 局　
-            {progress.time.toFixed(1)} s
+            {progress.active.length} 路运行中　{progress.done} /{" "}
+            {progress.total} 局
             <button onClick={() => cancel.current?.()}>停止</button>
           </span>
         ) : (
@@ -966,7 +1039,9 @@ function App({
               change={(s) => change(model, s)}
             />
             <p>
-              开启程序干预后，系统可依据雷达和邻机信息减速或刹停。切换干预、算法或参数后分开保存结果。
+              程序干预允许安全层按需减速或刹停。变化率限制控制每 0.1
+              秒的速度指令增量，水平最多 0.2 m/s，垂直最多 0.1
+              m/s。两项独立生效，结果分开保存。
             </p>
             <p>
               .py 脚本在浏览器运行，支持 Python 标准库。.pt

@@ -15,9 +15,10 @@ from training.safety import (
     MAX_XY,
     MAX_Z,
     STEP,
+    _approach,
     _clearance,
-    _limit,
-    _nominal,
+    _desired,
+    _slew,
     protect,
 )
 
@@ -64,6 +65,9 @@ class Flight(Env):
         self.network = network
         self.meta = meta
         self.safety = request.safety
+        self.rate_limit = (
+            network is not None if request.rate_limit is None else request.rate_limit
+        )
         super().__init__(
             case if case in RANDOM else "empty",
             max_steps=request.seconds * 10,
@@ -96,31 +100,38 @@ class Flight(Env):
     def _resolve(self, i, action):
         obs = self.states[i]
         if self.network:
-            previous = self.previous[i]
-            command = _nominal(action, obs, previous)
-            desired = obs.rotation @ (action * SPEED) if obs.locked else np.zeros(3)
-            clipped = bool(
-                np.linalg.norm(desired[:2]) > MAX_XY + 1e-6
-                or abs(desired[2]) > MAX_Z + 1e-6
-            )
-            desired[:2] = _limit(desired[:2], MAX_XY)
-            desired[2] = np.clip(desired[2], -MAX_Z, MAX_Z)
-            delta = desired - previous
-            delta[:2] = _limit(delta[:2], STEP * ACC_XY)
-            delta[2] = np.clip(delta[2], -STEP * ACC_Z, STEP * ACC_Z)
-            slewed = previous + delta
+            desired = _desired(action, obs)
+            raw = obs.rotation @ (action * SPEED) if obs.locked else np.zeros(3)
             self.proposal.update(
                 locked=bool(obs.locked),
                 action=compact(action),
                 desired=compact(desired),
-                slewed=compact(slewed),
-                world_clipped=clipped,
-                slew=bool(np.linalg.norm(desired - slewed) > 1e-5),
-                approach=bool(np.linalg.norm(slewed - command) > 2e-5),
+                world_clipped=bool(
+                    np.linalg.norm(raw[:2]) > MAX_XY + 1e-6
+                    or abs(raw[2]) > MAX_Z + 1e-6
+                ),
             )
         else:
             # Python velocities are ENU metres per second, never neural actions.
-            command = action.copy()
+            desired = action.copy()
+        previous = self.previous[i]
+        slewed = _slew(desired, previous) if self.rate_limit else desired
+        if self.rate_limit and not self.network and np.linalg.norm(slewed) > 12:
+            # Independent XY and Z steps can leave the script's speed sphere
+            # in a fast turn. Interpolate along its chord to obey both limits.
+            delta = desired - previous
+            steps = max(
+                1.0,
+                np.linalg.norm(delta[:2]) / (STEP * ACC_XY),
+                abs(delta[2]) / (STEP * ACC_Z),
+            )
+            slewed = previous + delta / steps
+        command = _approach(slewed, obs) if self.network else slewed
+        self.proposal.update(
+            slewed=compact(slewed),
+            slew=bool(np.linalg.norm(desired - slewed) > 1e-5),
+            approach=bool(np.linalg.norm(slewed - command) > 2e-5),
+        )
         if self.safety:
             return protect(command, obs)
         return command, command, "", _clearance(obs.points, obs.peers)
@@ -147,9 +158,6 @@ class Flight(Env):
                 velocity[0], cmd.velocity, rtol=0, atol=1e-6
             ),
             "desired": compact(velocity[0]),
-            "slewed": compact(velocity[0]),
-            "slew": False,
-            "approach": False,
         }
         return velocity
 
@@ -249,14 +257,13 @@ class Flight(Env):
             "scans": self.scans,
             "scan_format": "base64/xyz-enu-relative/int16le/0.002m",
             "safety": self.safety,
+            "rate_limit": self.rate_limit,
             "algorithm": self.meta,
             "limits": {
-                "xy": MAX_XY,
-                "z": MAX_Z,
+                "xy": MAX_XY if self.network else 12,
+                "z": MAX_Z if self.network else 12,
                 "acc_xy": ACC_XY,
                 "acc_z": ACC_Z,
                 "step": STEP,
-            }
-            if self.network
-            else {"xy": 12, "z": 12, "step": STEP},
+            },
         }
