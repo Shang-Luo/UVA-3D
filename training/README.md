@@ -1,5 +1,25 @@
 # 无人机信标导航训练
 
+## D 分支实验
+
+使用 `--experiment-d` 从竹林（`forest`）开始关闭仿真中的近障降速、邻机避让、感知覆盖制动和紧急刹车。空场、单柱、窄门仍按原规则运行。省略此参数时所有阶段沿用原规则。
+
+在竹林、脚本来机、双机、四机和八机中，仿真执行经过坐标变换和速度、加速度限制的指令。物理碰撞检测保持开启。发生碰撞时整回合立即结束，沿用团队奖励，每架受控飞机在碰撞步得到 **−100**，该步不叠加其他奖惩。非碰撞步仍计算净空、航点进度和速度变化等项。仅用于仿真对照实验。
+
+从 A、B、C 同阶段可加载的检查点中，按 `metrics.jsonl` 的 `steps` 对齐，选择有实际优化更新且总 loss 最低的权重。将它复制到新实验目录的 `start.pt`。以下续训命令使用 C 组的采样和优化参数。
+
+```bash
+python -m training.train --experiment-d --curriculum --device cuda --headless --resume training/runs/D/start.pt --out training/runs/D --steps 8000000 --stage-budget 8000000 --seed 91 --envs 32 --workers 4 --rollout 128 --batch-size 32 --epochs 2 --lr 0.000027 --eval-every 40960 --keep-intermediate 20 --progress on
+```
+
+续训时将 `start.pt` 换成 `latest.pt` 并保留 `--experiment-d`。切换实验模式后，旧的连续达标次数、最佳验证分和最低 loss 记录会清零。训练内的固定验证和采样使用同一套规则，晋级仍要求连续两轮成功率至少 90%、碰撞率至多 5%。每阶段的 `min-loss-阶段名.pt` 单独保存最低训练 loss 对应的检查点，排除因 KL 提前停止而未更新的批次。奖励尺度变化会改变价值损失，比较策略请使用同一规则下的成功率、碰撞率和超时率。
+
+以下命令让起始权重和新权重在相同地图上都使用 D 的规则。省略 `--experiment-d` 并更换输出目录可得到原控制器启用时的对照结果。
+
+```bash
+python -m training.evaluate --experiment-d --stage forest --policy source=training/runs/D/start.pt --policy D=training/runs/D/latest.pt --seed 9000000 --episodes 20 --out training/runs/D/comparison
+```
+
 从仓库根目录运行。所有新程序、依赖清单和测试都在 `training/`，直接调用已有 `backend.engine.Engine` 的物理、传感器、碰撞和任务逻辑。无需启动 FastAPI、WebSocket、浏览器或 Three.js。运行产物默认在 `training/runs/`，已被 Git 忽略。
 
 ## 首次运行

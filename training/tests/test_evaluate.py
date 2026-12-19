@@ -109,6 +109,7 @@ class EvaluationTests(unittest.TestCase):
                     "a=direct",
                     "--policy",
                     "b=direct",
+                    "--experiment-d",
                     "--trace",
                 ]
             )
@@ -121,6 +122,7 @@ class EvaluationTests(unittest.TestCase):
                 for line in (out / "episodes.jsonl").read_text().splitlines()
             ]
             self.assertEqual([r["seed"] for r in episodes], [120, 121] * 2)
+            self.assertTrue(all(r["unshielded"] for r in episodes))
             trace = json.loads((out / "traces/scripted_b_0.json").read_text())
             self.assertEqual(trace["times"], [0.0, 0.1, 0.2])
             self.assertEqual(len(trace["routes"]), 2)

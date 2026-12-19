@@ -20,6 +20,11 @@ def parse_args(argv=None):
         "--stage", choices=STAGES, default="empty", help="initial training scene"
     )
     p.add_argument(
+        "--experiment-d",
+        action="store_true",
+        help="simulator only: from forest onward skip safety overrides and score collisions -100",
+    )
+    p.add_argument(
         "--curriculum",
         action="store_true",
         help="advance only after two passing fixed validations",

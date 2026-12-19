@@ -198,10 +198,12 @@ def evaluate(
     drop=0.0,
     blackout=0.0,
     progress=False,
+    experiment_d=False,
 ):
     """Validate deterministically. Do not disturb the learner's recurrent state or mode."""
     env = Env(
-        stage=stage, max_steps=max_steps, delay=delay, drop=drop, blackout=blackout
+        stage=stage, max_steps=max_steps, delay=delay, drop=drop, blackout=blackout,
+        experiment_d=experiment_d,
     )
     return _summary(_trials(model, env, episodes, seed, device, progress=progress))
 
@@ -335,6 +337,11 @@ def _args(argv):
         description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     p.add_argument(
+        "--experiment-d",
+        action="store_true",
+        help="evaluate every policy under the same D simulator rules from forest onward",
+    )
+    p.add_argument(
         "--policy",
         action="append",
         metavar="LABEL=PATH",
@@ -440,7 +447,9 @@ def _run(args, stream, stage, label, run, path):
         delay=args.delay,
         drop=args.drop,
         blackout=args.blackout,
+        experiment_d=args.experiment_d,
     )
+    meta["unshielded"] = env.unshielded
     batch = _trials(model, env, args.episodes, args.seed, args.device, trace, log)
     if trace is not None:
         target = args.out / "traces" / f"{stage}_{label}_{run}.json"

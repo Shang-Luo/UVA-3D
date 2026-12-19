@@ -15,10 +15,12 @@ from backend.model import HZ, Scene
 
 from .adapter import Adapter, Observation
 from .curriculum import STAGES, make_engine
-from .safety import MAX_XY, MAX_Z, enforce
+from .safety import MAX_XY, MAX_Z, enforce, nominal_only
 
 SPEED = np.array([MAX_XY, MAX_XY, MAX_Z], dtype=np.float32)
 NETWORK = ("lidar", "neighbors", "radio")
+D_STAGES = STAGES[STAGES.index("forest"):]
+D_COLLISION_REWARD = -100.0
 
 
 def step_reward(
@@ -31,8 +33,13 @@ def step_reward(
     passed: int,
     collision: bool,
     manual: bool,
+    *,
+    unshielded: bool = False,
 ) -> float:
     """No progress across missing beacons or a goal change, even of the same kind."""
+    if collision and unshielded:
+        # The terminal cost replaces every other term, including waypoint bonuses.
+        return D_COLLISION_REWARD
     reward = -30.0 if collision else 10.0 * passed
     if not manual:
         # Still deliver a platform-confirmed landing bonus or collision penalty.
@@ -64,6 +71,7 @@ class Env:
         blackout=0.0,
         *,
         scene: Scene | None = None,
+        experiment_d=False,
     ):
         if stage not in STAGES:
             raise ValueError(f"未知课程 {stage!r}")
@@ -74,6 +82,7 @@ class Env:
         if not (0 <= drop <= 1 and 0 <= blackout <= 1):
             raise ValueError("drop 和 blackout 必须是 0 到 1 的概率")
         self.stage, self.scene, self.max_steps = stage, scene, max_steps
+        self.unshielded = experiment_d and stage in D_STAGES
         self.delay, self.drop, self.blackout = delay, drop, blackout
         self._finished = True
 
@@ -177,9 +186,10 @@ class Env:
         command, executed = np.zeros_like(previous), np.zeros_like(previous)
         reasons = [""] * self.n
         clearance = np.full(self.n, np.inf, dtype=np.float32)
+        control = nominal_only if self.unshielded else enforce
         for i in range(self.n):
             if valid[i]:
-                command[i], executed[i], reasons[i], clearance[i] = enforce(
+                command[i], executed[i], reasons[i], clearance[i] = control(
                     actions[i], before[i], previous[i]
                 )
             else:
@@ -223,6 +233,7 @@ class Env:
                     int(passed[i]),
                     bool(collision),
                     valid[i],
+                    unshielded=self.unshielded,
                 )
                 for i in range(self.n)
             ],

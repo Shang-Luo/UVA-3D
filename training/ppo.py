@@ -13,6 +13,7 @@ from tqdm import tqdm
 
 from .adapter import OBS_KEYS
 from .curriculum import STAGES
+from .env import D_STAGES
 from .losses import DistillLoss, advantages, ppo_loss, risk_targets
 from .model import Policy, distribution, project
 from .runtime import Logger, configure, policy_load, save, save_intermediate, tensor_obs
@@ -249,18 +250,21 @@ class Progress:
     stage_steps: int = 0
     consecutive: int = 0
     best: tuple | None = None
+    lowest_loss: float | None = None
 
     @classmethod
     def restore(cls, args, state):
         if not state:
             return cls(args.stage, args.eval_every)
-        progress = cls(**{key: state[key] for key in cls.__annotations__})
+        progress = cls(**{k: state[k] for k in cls.__annotations__ if k in state})
         if progress.steps >= args.steps:
             raise ValueError("--steps must exceed the saved step count")
         keys = ("eval_seed", "eval_episodes", "max_steps", "delay", "drop", "blackout")
-        if any(getattr(args, k) != state["args"][k] for k in keys):
+        changed = args.experiment_d != state["args"].get("experiment_d", False)
+        if changed or any(getattr(args, k) != state["args"][k] for k in keys):
             # A new benchmark cannot form a consecutive pair with the old one.
             progress.consecutive, progress.best = 0, None
+            progress.lowest_loss = None
         if args.eval_every != state["args"]["eval_every"]:
             progress.next_eval = progress.steps + args.eval_every
         return progress
@@ -280,6 +284,7 @@ class Progress:
         row = dict(
             steps=self.steps,
             stage=self.stage,
+            unshielded=args.experiment_d and self.stage in D_STAGES,
             seconds=perf_counter() - started,
             **metrics,
         )
@@ -304,6 +309,7 @@ class Progress:
         self.stage = STAGES[STAGES.index(self.stage) + 1]
         self.consecutive = self.stage_steps = 0
         self.best = None
+        self.lowest_loss = None
         self.next_eval = self.steps + interval
 
 
@@ -356,6 +362,8 @@ def run_update(collector, opt, objective, args, progress, log):
         collector.bar.set_postfix(
             update=progress.update, loss=stats["loss"], stage_steps=progress.stage_steps
         )
+    # PPO can skip every minibatch on KL stop. Its placeholder zero is not a loss.
+    return stats["loss"] if stats["minibatches"] else None
 
 
 def show_progress(args):
@@ -389,7 +397,10 @@ def train(args):
         )
         while progress.steps < args.steps:
             bar.set_description(f"PPO {progress.stage}")
-            config = dict(stage=progress.stage, max_steps=args.max_steps, **faults)
+            config = dict(
+                stage=progress.stage, max_steps=args.max_steps,
+                experiment_d=args.experiment_d, **faults,
+            )
             if args.curriculum and progress.stage_steps >= args.stage_budget:
                 log.message(
                     f"Review stage {progress.stage} before increasing --stage-budget"
@@ -400,7 +411,12 @@ def train(args):
             ) as vec:
                 collector = Rollout(vec, policy, teacher, device, bar)
                 while progress.steps < args.steps:
-                    run_update(collector, opt, objective, args, progress, log)
+                    loss = run_update(collector, opt, objective, args, progress, log)
+                    new_low = loss is not None and (
+                        progress.lowest_loss is None or loss < progress.lowest_loss
+                    )
+                    if new_low:
+                        progress.lowest_loss = loss
                     budget = (
                         args.curriculum and progress.stage_steps >= args.stage_budget
                     )
@@ -419,6 +435,7 @@ def train(args):
                         model=policy.state_dict(),
                         optimizer=opt.state_dict(),
                         **asdict(progress),
+                        update_loss=loss,
                         risk_ok=risk_ok,
                         rng=torch.get_rng_state(),
                         cuda_rng=torch.cuda.get_rng_state(device)
@@ -431,6 +448,8 @@ def train(args):
                             projections=objective.state_dict(),
                             teacher_sha256=teacher_id,
                         )
+                    if new_low:
+                        save(args.out / f"min-loss-{progress.stage}.pt", state)
                     if improved:
                         save(args.out / "best.pt", state)
                         save(args.out / f"best-{progress.stage}.pt", state)
@@ -449,7 +468,7 @@ def train(args):
                     complete = passed and progress.stage == STAGES[-1]
                     if passed and not complete:
                         progress.advance(args.eval_every)
-                        state.update(**asdict(progress), risk_ok=False)
+                        state.update(**asdict(progress), risk_ok=False, update_loss=None)
                         log.message(
                             f"Advancing to {progress.stage} at step {progress.steps}"
                         )

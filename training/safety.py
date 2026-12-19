@@ -108,6 +108,12 @@ def _clearance(points, peers):
     return float(min(static, moving))
 
 
+def nominal_only(action, observation: Observation, previous):
+    """Experiment D in the simulator: measure clearance without changing the command."""
+    command = _nominal(action, observation, np.asarray(previous, dtype=np.float32))
+    return command, command, "", _clearance(observation.points, observation.peers)
+
+
 def enforce(action, observation: Observation, previous):
     """Return nominal ENU, safe ENU, intervention reason, and observed clearance."""
     obs = observation

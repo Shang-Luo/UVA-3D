@@ -175,6 +175,50 @@ class PPOTests(unittest.TestCase):
         self.assertNotIn("stage_end", second)
         self.assertEqual(len(list((self.path / "intermediate").glob("*.pt"))), 1)
 
+    def test_d_old_checkpoint_and_new_benchmark(self):
+        with redirect_stdout(io.StringIO()):
+            train(self.args("--stage", "forest"))
+        p = self.path / "latest.pt"
+        _, state = policy_load(p)
+        state["args"].pop("experiment_d")
+        state.pop("lowest_loss")
+        state["consecutive"] = 1
+        state["best"] = (1.0, 0.0, 1000.0)
+        save(p, state)
+        args = self.args("--experiment-d", "--resume", str(p), "--steps", "12")
+        restored = Progress.restore(args, state)
+        self.assertEqual((restored.steps, restored.stage), (8, "forest"))
+        self.assertEqual((restored.consecutive, restored.best), (0, None))
+        with redirect_stdout(io.StringIO()):
+            train(args)
+        rows = [
+            json.loads(s)
+            for s in (self.path / "validation.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual([r["unshielded"] for r in rows], [False, False, True])
+        _, best = policy_load(self.path / "best-forest.pt")
+        self.assertEqual(best["steps"], 12)
+        self.assertTrue(best["args"]["experiment_d"])
+
+    def test_lowest_loss_is_independent_and_survives_resume(self):
+        with redirect_stdout(io.StringIO()):
+            train(self.args("--eval-episodes", "0"))
+            train(self.args(
+                "--resume", str(self.path / "latest.pt"), "--steps", "12",
+                "--eval-episodes", "0",
+            ))
+        rows = [
+            json.loads(s)
+            for s in (self.path / "metrics.jsonl").read_text().splitlines()
+        ]
+        low = min(rows, key=lambda row: row["loss"])
+        _, state = policy_load(self.path / "min-loss-empty.pt")
+        self.assertEqual(state["steps"], low["steps"])
+        self.assertEqual(state["update_loss"], low["loss"])
+        _, last = policy_load(self.path / "latest.pt")
+        self.assertEqual(last["lowest_loss"], low["loss"])
+        self.assertFalse((self.path / "best.pt").exists())
+
     def test_intermediate_thinning_across_resume(self):
         for step in range(1, 81):
             save_intermediate(self.path, {"steps": step}, 20)

@@ -148,6 +148,38 @@ class TestEnv(unittest.TestCase):
         self.assertTrue({"landed", "takeoff", "complete"} <= phases)
         np.testing.assert_allclose(bonuses, [10, 10], atol=0.02)
 
+    def test_d_preserves_early_stages_and_default_control(self):
+        for stage in STAGES:
+            self.assertFalse(Env(stage).unshielded)
+            self.assertEqual(
+                Env(stage, experiment_d=True).unshielded,
+                stage in ("forest", "scripted", "swarm2", "swarm4", "swarm8"),
+            )
+        from training.safety import enforce
+
+        with patch("training.env.enforce", wraps=enforce) as control:
+            for env in (Env("gate", experiment_d=True), Env("forest")):
+                env.reset(5)
+                env.step([[1, 0, 0]])
+            self.assertEqual(control.call_count, 2)
+
+    def test_d_real_obstacle_and_peer_collision(self):
+        for stage, kind in (("forest", "obstacle"), ("swarm2", "peer")):
+            env = Env(stage, experiment_d=True, max_steps=100)
+            obs = env.reset(5)
+            for _ in range(100):
+                obs, reward, term, trunc, info = env.step(obs["beacon"][:, :3])
+                np.testing.assert_array_equal(info["command"], info["executed"])
+                self.assertFalse(any(info["reason"]))
+                if term or trunc:
+                    break
+            self.assertTrue(term and info["collided"].all())
+            self.assertFalse(trunc or info["success"])
+            self.assertEqual(info["collision"], kind)
+            np.testing.assert_array_equal(reward, np.full(env.n, -100.0))
+            with self.assertRaises(RuntimeError):
+                env.step(np.zeros((env.n, 3)))
+
     def test_real_swept_contacts_end_the_episode(self):
         # Isolate event handling by bypassing only the safety controller.
         def straight(action, obs, previous):
