@@ -13,6 +13,7 @@ from time import perf_counter_ns
 
 import numpy as np
 import torch
+from tqdm import tqdm
 
 from .env import STAGES, Env
 from .losses import risk_targets
@@ -166,13 +167,16 @@ def _summary(rows):
 
 
 @torch.inference_mode()
-def _trials(model, env, episodes, seed, device, trace=None, log=None):
+def _trials(model, env, episodes, seed, device, trace=None, log=None, progress=False):
     if model is not None:
         was_training = model.training
         model.eval()
     rows = []
     try:
-        for i in range(episodes):
+        for i in tqdm(
+            range(episodes), desc="Validation", unit="ep", leave=False,
+            disable=not progress, dynamic_ncols=True,
+        ):
             row = _episode(env, model, seed + i, device, trace if i == 0 else None)
             if log is not None:
                 log(row)
@@ -193,12 +197,13 @@ def evaluate(
     delay=0,
     drop=0.0,
     blackout=0.0,
+    progress=False,
 ):
     """Validate deterministically. Do not disturb the learner's recurrent state or mode."""
     env = Env(
         stage=stage, max_steps=max_steps, delay=delay, drop=drop, blackout=blackout
     )
-    return _summary(_trials(model, env, episodes, seed, device))
+    return _summary(_trials(model, env, episodes, seed, device, progress=progress))
 
 
 def _by_map(rows):

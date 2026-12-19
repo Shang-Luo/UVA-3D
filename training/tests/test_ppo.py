@@ -5,7 +5,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,7 +14,7 @@ import torch
 
 from training.model import Policy, distribution
 from training.ppo import Progress, Rollout, forward, train
-from training.runtime import configure, policy_load, save
+from training.runtime import configure, policy_load, save, save_intermediate
 from training.train import parse_args
 from training.vector import VectorEnv
 
@@ -152,7 +152,10 @@ class PPOTests(unittest.TestCase):
             "risk_ok": False,
         }
         with (
-            patch("training.evaluate.evaluate", return_value=result),
+            patch(
+                "training.evaluate.evaluate",
+                side_effect=[result, dict(result, mean_return=0.5)],
+            ),
             redirect_stdout(io.StringIO()),
         ):
             train(self.args("--curriculum", "--stage-budget", "8", "--save-every", "1"))
@@ -163,7 +166,36 @@ class PPOTests(unittest.TestCase):
         self.assertEqual(Progress.restore(args, first).consecutive, 0)
         _, second = policy_load(self.path / "step-8.pt")
         self.assertEqual((second["stage"], second["stage_steps"]), ("pillar", 0))
-        self.assertTrue((self.path / "best-empty.pt").exists())
+        _, best = policy_load(self.path / "best-empty.pt")
+        _, final = policy_load(self.path / "final-empty.pt")
+        self.assertEqual(best["steps"], 4)
+        self.assertEqual((final["stage"], final["steps"]), ("empty", 8))
+        self.assertEqual(final["stage_end"], "passed")
+        self.assertEqual(final["consecutive"], 2)
+        self.assertNotIn("stage_end", second)
+        self.assertEqual(len(list((self.path / "intermediate").glob("*.pt"))), 1)
+
+    def test_intermediate_thinning_across_resume(self):
+        for step in range(1, 81):
+            save_intermediate(self.path, {"steps": step}, 20)
+        files = sorted((self.path / "intermediate").glob("*.pt"))
+        self.assertEqual(len(files), 20)
+        steps = [torch.load(p, weights_only=True)["steps"] for p in files]
+        self.assertEqual((steps[0], steps[-1]), (1, 80))
+        self.assertLess(max(np.diff(steps)), 10)
+        save_intermediate(self.path, {"steps": 81}, 1)
+        self.assertEqual(len(list((self.path / "intermediate").glob("*.pt"))), 1)
+
+    def test_progress_and_single_stage_final(self):
+        stream = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(stream):
+            train(self.args("--progress", "on", "--keep-intermediate", "0"))
+        self.assertIn("PPO empty", stream.getvalue())
+        self.assertIn("Validation", stream.getvalue())
+        self.assertNotIn("\x1b", (self.path / "train.log").read_text())
+        self.assertFalse((self.path / "intermediate").exists())
+        _, state = policy_load(self.path / "final-empty.pt")
+        self.assertEqual((state["stage_end"], state["steps"]), ("steps", 8))
 
     def test_online_student_uses_own_actions_and_frozen_teacher(self):
         from training.trajectories import checkpoint_id
@@ -201,6 +233,8 @@ class PPOTests(unittest.TestCase):
             train(self.args("--curriculum", "--stage-budget", "4"))
         _, state = policy_load(self.path / "latest.pt")
         self.assertEqual((state["stage"], state["steps"]), ("empty", 4))
+        _, final = policy_load(self.path / "final-empty.pt")
+        self.assertEqual(final["stage_end"], "budget")
         self.assertIn("needs review", (self.path / "train.log").read_text())
 
 

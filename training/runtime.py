@@ -4,11 +4,13 @@ import csv
 import json
 import os
 import random
+import sys
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import torch
+from tqdm import tqdm
 
 
 def configure(seed: int, threads: int):
@@ -35,6 +37,30 @@ def save(path, state):
         tmp.unlink(missing_ok=True)
 
 
+def save_intermediate(directory, state, keep):
+    """Thin the densest gaps online; the curriculum's end step is unknown."""
+    if not keep:
+        return
+    folder = Path(directory) / "intermediate"
+    step = state["steps"]
+    files = {
+        int(p.stem[5:]): p
+        for p in folder.glob("step-*.pt")
+        if p.stem[5:].isdigit()
+    }
+    target = folder / f"step-{step:09d}.pt"
+    save(target, state)
+    files[step] = target
+    steps = sorted(files)
+    while len(steps) > keep:
+        # Preserve both ends if possible. For a single slot keep the latest.
+        i = 0 if keep == 1 else min(
+            range(1, len(steps) - 1),
+            key=lambda j: steps[j + 1] - steps[j - 1],
+        )
+        files[steps.pop(i)].unlink()
+
+
 def policy_load(path, device="cpu"):
     from .model import Policy
 
@@ -58,7 +84,8 @@ class Logger:
         self.text = (path / "train.log").open("a", encoding="utf-8")
 
     def message(self, msg):
-        print(msg, flush=True)
+        with tqdm.external_write_mode(file=sys.stdout):
+            print(msg, flush=True)
         print(msg, file=self.text, flush=True)
 
     def log(self, row):

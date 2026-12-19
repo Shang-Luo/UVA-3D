@@ -47,6 +47,8 @@ python -m training.train --stage empty --headless --envs 32 --workers 4 --steps 
 | `--eval-every` | 50000 | 跨过该步数间隔及训练结束时验证 |
 | `--eval-episodes` | 20 | 每次固定验证的回合数，单阶段测速可设为 0 跳过验证 |
 | `--save-every` | 0 | 额外按更新次数保留编号检查点，默认关闭 |
+| `--keep-intermediate` | 20 | 整次训练保留的中间检查点上限，设为 0 关闭 |
+| `--progress` | auto | 终端自动显示 tqdm，重定向时自动隐藏。可用 on 强制显示或 off 关闭 |
 
 `--steps` 是累计环境步数，按完整批次向上取整。32 × 256 每批 8,192 步，10 万步会跑 13 批共 106,496 步。8 机时一次环境步同时产生 8 条飞机样本。第一批完成后才会打印第一行 loss。参数详情用 `python -m training.train --help` 查看。
 
@@ -84,6 +86,8 @@ python -m training.train --headless --curriculum --envs 32 --workers 4 --steps 4
 
 ## 看日志与模型
 
+训练进度条按环境步数计数，显示当前阶段、更新次数、loss 和阶段累计步数。总量为按完整批次取整的训练预算，提前达标时不必跑到 100%。验证时会单独显示回合进度。进度条写入标准错误流，`train.log`、CSV 和 JSONL 保持纯文本。
+
 | 输出文件 | 内容 |
 |---|---|
 | `config.json`、`train.log` | 当前启动的参数、控制台文本和验证结果 |
@@ -91,7 +95,13 @@ python -m training.train --headless --curriculum --envs 32 --workers 4 --steps 4
 | `episodes.jsonl` | 完成回合的场景、种子、回报、通过次数、低速指令步数、干预、紧急制动及终止原因 |
 | `validation.jsonl` | 每次固定验证的成功率、碰撞分类、中断率、超时率、干预、风险预测和耗时 |
 | `latest.pt` | 每次 PPO 更新后的检查点，原子替换 |
-| `best.pt`、`best-阶段名.pt` | 最近经过验证的阶段内，依成功率高、碰撞率低、平均回报高依次选优。关闭验证时只保存最新及所选编号检查点 |
+| `best.pt`、`best-阶段名.pt` | 最近经过验证的阶段最佳模型和各阶段独立的最佳模型。依成功率高、碰撞率低、平均回报高依次选优。关闭验证时不生成 |
+| `final-阶段名.pt` | 阶段结束时的实际模型，在切换前保存。字段 `stage_end` 为 `passed`（连续达标）、`budget`（阶段预算用完）或 `steps`（总步数用完） |
+| `intermediate/step-*.pt` | 按累计步数命名，跨阶段保留最多 20 个可续训的中间模型。阶段结束的更新另存为 final，不计入此上限 |
+
+例如空场验证最高分出现在第 5 万步，连续达标后在第 10 万步升级，则 `best-empty.pt` 保留第 5 万步的权重，`final-empty.pt` 保留第 10 万步的权重和空场状态，`latest.pt` 将从单柱阶段继续。**正常断点续训请使用 latest.pt**。阶段未达标时也会保存 final，需结合 `stage_end` 和 `validation.jsonl` 判断结果。
+
+中间模型从第一次非收尾更新开始保存。超出上限时，优先淘汰与左右相邻检查点间隔之和最小的内部检查点，尽量覆盖整个训练过程。续训时沿用同目录下的记录。可用的更新不足 20 次时只保存实际产生的模型。`--save-every` 的手动编号检查点独立保留，不参与淘汰。
 
 PPO 的 `loss = policy + 0.5 × value − 0.005 × entropy + 0.1 × risk`，在线微调时再加 `distill_weight × distill`。该值可能为负，KL 提前停止时 `kl_stop=True`，日志中的 KL 是实际执行梯度更新的小批次均值。重点结合独立验证集上的成功率与碰撞率判断效果。`best.pt` 只表示本次实验内的最佳记录，仍需检查是否达到门槛。Linux 可用 `tail -f training/runs/teacher/train.log`，PowerShell 可用 `Get-Content training/runs/teacher/train.log -Wait`。
 

@@ -112,6 +112,18 @@ def parse_args(argv=None):
         default=0,
         help="also keep a numbered checkpoint every N updates",
     )
+    p.add_argument(
+        "--keep-intermediate",
+        type=int,
+        default=20,
+        help="retain this many checkpoints spread across the run (0 to disable)",
+    )
+    p.add_argument(
+        "--progress",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="show tqdm for training and validation (auto uses a terminal only)",
+    )
     mode = p.add_mutually_exclusive_group()
     mode.add_argument(
         "--headless",
@@ -143,6 +155,8 @@ def parse_args(argv=None):
             p.error(f"--{k.replace('_', '-')} must be positive")
     if min(a.seed, a.eval_seed, a.workers, a.delay, a.eval_episodes, a.save_every) < 0:
         p.error("seeds, workers, delay and intervals cannot be negative")
+    if a.keep_intermediate < 0:
+        p.error("--keep-intermediate cannot be negative")
     if a.rollout % a.seq_len:
         p.error("--rollout must be divisible by --seq-len")
     if not (0 <= a.drop <= 1 and 0 <= a.blackout <= 1):

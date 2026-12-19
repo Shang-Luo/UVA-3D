@@ -1,6 +1,7 @@
 """On-policy collection, recurrent minibatches and validation-driven curriculum."""
 
 import json
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import perf_counter
@@ -8,12 +9,13 @@ from time import perf_counter
 import numpy as np
 import torch
 from torch.nn.utils import clip_grad_norm_
+from tqdm import tqdm
 
 from .adapter import OBS_KEYS
 from .curriculum import STAGES
 from .losses import DistillLoss, advantages, ppo_loss, risk_targets
 from .model import Policy, distribution, project
-from .runtime import Logger, configure, policy_load, save, tensor_obs
+from .runtime import Logger, configure, policy_load, save, save_intermediate, tensor_obs
 from .vector import VectorEnv
 
 LABELS = ("mu", "log_std", "z_lidar", "h_seq", "risk_logit")
@@ -29,8 +31,9 @@ def segments(x, length):
 
 
 class Rollout:
-    def __init__(self, vec, policy, teacher, device):
+    def __init__(self, vec, policy, teacher, device, bar=None):
         self.vec, self.policy, self.teacher, self.device = vec, policy, teacher, device
+        self.bar = bar
         self.hidden = torch.zeros(1, vec.size, policy.hidden_size, device=device)
         self.teacher_hidden = None
 
@@ -63,6 +66,8 @@ class Rollout:
             reward, term, trunc, infos, final, results, trace = v.step(
                 project(u[:, 0]).cpu().numpy()
             )
+            if self.bar is not None:
+                self.bar.update(v.count)
             episodes.extend(results)
             if trace is not None:
                 replay = trace
@@ -269,6 +274,7 @@ class Progress:
             episodes=args.eval_episodes,
             seed=args.eval_seed,
             device=str(device),
+            progress=show_progress(args),
             **config,
         )
         row = dict(
@@ -346,6 +352,14 @@ def run_update(collector, opt, objective, args, progress, log):
             steps_per_s=batch / (trained - start),
         )
     )
+    if collector.bar is not None:
+        collector.bar.set_postfix(
+            update=progress.update, loss=stats["loss"], stage_steps=progress.stage_steps
+        )
+
+
+def show_progress(args):
+    return args.progress == "on" or (args.progress == "auto" and sys.stderr.isatty())
 
 
 def train(args):
@@ -360,12 +374,21 @@ def train(args):
     settings = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
     settings.update(kind=policy.kind, device=str(device), stage=progress.stage)
     faults = {"delay": args.delay, "drop": args.drop, "blackout": args.blackout}
-    with Logger(args.out) as log:
+    batch = args.envs * args.rollout
+    remaining = (args.steps - progress.steps + batch - 1) // batch
+    with Logger(args.out) as log, tqdm(
+        total=progress.steps + remaining * batch,
+        initial=progress.steps,
+        unit="step",
+        dynamic_ncols=True,
+        disable=not show_progress(args),
+    ) as bar:
         log.message(json.dumps(settings, ensure_ascii=False))
         (args.out / "config.json").write_text(
             json.dumps(settings, indent=2), encoding="utf8"
         )
         while progress.steps < args.steps:
+            bar.set_description(f"PPO {progress.stage}")
             config = dict(stage=progress.stage, max_steps=args.max_steps, **faults)
             if args.curriculum and progress.stage_steps >= args.stage_budget:
                 log.message(
@@ -375,7 +398,7 @@ def train(args):
             with VectorEnv(
                 args.envs, args.workers, args.seed + progress.steps, config, args.render
             ) as vec:
-                collector = Rollout(vec, policy, teacher, device)
+                collector = Rollout(vec, policy, teacher, device, bar)
                 while progress.steps < args.steps:
                     run_update(collector, opt, objective, args, progress, log)
                     budget = (
@@ -411,6 +434,18 @@ def train(args):
                     if improved:
                         save(args.out / "best.pt", state)
                         save(args.out / f"best-{progress.stage}.pt", state)
+                    # Capture the outgoing stage before latest.pt advances for resume.
+                    if passed or budget or progress.steps >= args.steps:
+                        reason = "passed" if passed else "budget" if budget else "steps"
+                        save(
+                            args.out / f"final-{progress.stage}.pt",
+                            dict(state, stage_end=reason),
+                        )
+                        log.message(
+                            f"Saved final-{progress.stage}.pt at {progress.steps} ({reason})"
+                        )
+                    else:
+                        save_intermediate(args.out, state, args.keep_intermediate)
                     complete = passed and progress.stage == STAGES[-1]
                     if passed and not complete:
                         progress.advance(args.eval_every)
