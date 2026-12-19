@@ -221,7 +221,7 @@ def learner(args, device):
         if "projections" in state:
             objective.load_state_dict(state["projections"])
         params.extend(objective.parameters())
-    opt = torch.optim.Adam(params, lr=3e-4)
+    opt = torch.optim.Adam(params, lr=args.lr)
     if args.resume:
         if "optimizer" not in state:
             raise ValueError("Use --init for a non-PPO checkpoint")
@@ -311,7 +311,7 @@ def run_update(collector, opt, objective, args, progress, log):
     start = perf_counter()
     batch = args.envs * args.rollout
     fraction = min(progress.steps / max(args.steps - batch, 1), 1.0)
-    lr = opt.param_groups[0]["lr"] = 3e-4 * (1 - 0.9 * fraction)
+    lr = opt.param_groups[0]["lr"] = args.lr * (1 - 0.9 * fraction)
     coeff = 0.2 * (1 - fraction) if objective is not None else 0.0
     data, episodes, trace = collector.collect(args.rollout, args.seq_len)
     sampled = perf_counter()

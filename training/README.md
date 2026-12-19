@@ -43,6 +43,7 @@ python -m training.train --stage empty --headless --envs 32 --workers 4 --steps 
 | `--seq-len` | 32 | 保持时序的反向传播段长，须整除 rollout |
 | `--batch-size` | 16 | 一次优化的序列数 |
 | `--epochs` | 4 | 每次采样后最多优化轮数，近似 KL 大于 0.02 提前停止 |
+| `--lr` | 0.0003 | Adam 起始学习率，按累计步数线性降到起始值的 10% |
 | `--max-steps` | 600 | 每回合最多 60 仿真秒 |
 | `--eval-every` | 50000 | 跨过该步数间隔及训练结束时验证 |
 | `--eval-episodes` | 20 | 每次固定验证的回合数，单阶段测速可设为 0 跳过验证 |
@@ -72,6 +73,8 @@ python -m training.train --device cpu --stage empty --headless --envs 32 --worke
 另外以 8 个环境、4 个进程、每环境 64 步各跑一批，窄门、双机、八机分别约 132、74、24 环境步/秒，未含启动和评测。按这一短测，八机 10 万环境步单训练约 70 分钟。高密度障碍、每批实际优化次数和多机交汇会改变耗时。整套课程还取决于达标轮数。蒸馏的采集日志包含 `env_steps_per_second`，拟合日志按轮输出 `seconds`，可以用本机平均回合长度和吞吐另行估算。
 
 ### 续训与课程升级
+
+如果扩大全程预算后策略表现回落，可从对应阶段的 `best-阶段名.pt` 开一个新目录续训，尝试较小的 `--lr 0.00007 --batch-size 64 --epochs 1`。续训以本次指定的 `--lr`、总预算和已完成步数重算学习率，实际值见 `metrics.csv` 的 `lr` 列。新目录不会自动复制旧实验的最佳文件，请保留原目录。
 
 ```bash
 python -m training.train --headless --envs 32 --workers 4 --resume training/runs/teacher/latest.pt --steps 500000 --out training/runs/teacher

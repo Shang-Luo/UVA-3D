@@ -186,6 +186,27 @@ class PPOTests(unittest.TestCase):
         save_intermediate(self.path, {"steps": 81}, 1)
         self.assertEqual(len(list((self.path / "intermediate").glob("*.pt"))), 1)
 
+    def test_lower_rate_on_resume(self):
+        with redirect_stdout(io.StringIO()):
+            train(self.args("--eval-episodes", "0"))
+            train(
+                self.args(
+                    "--resume", str(self.path / "latest.pt"),
+                    "--steps", "16",
+                    "--lr", "0.00006",
+                    "--eval-episodes", "0",
+                )
+            )
+        rows = [
+            json.loads(s)
+            for s in (self.path / "metrics.jsonl").read_text().splitlines()
+        ]
+        for row, expected in zip(rows, [3e-4, 3e-5, 2.4e-5, 6e-6], strict=True):
+            self.assertAlmostEqual(row["lr"], expected, places=10)
+        for bad in ("0", "-1", "nan", "inf"):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.args("--lr", bad, "--resume", str(self.path / "latest.pt"))
+
     def test_progress_and_single_stage_final(self):
         stream = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(stream):

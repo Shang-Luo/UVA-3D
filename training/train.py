@@ -1,6 +1,7 @@
 """Run from the repository root with python -m training.train."""
 
 import argparse
+import math
 import os
 from pathlib import Path
 
@@ -58,6 +59,12 @@ def parse_args(argv=None):
     )
     p.add_argument("--batch-size", type=int, default=16, help="sequences per minibatch")
     p.add_argument("--epochs", type=int, default=4)
+    p.add_argument(
+        "--lr",
+        type=float,
+        default=3e-4,
+        help="initial Adam learning rate, decayed linearly to 10% at the total budget",
+    )
     p.add_argument(
         "--eval-every",
         type=int,
@@ -157,6 +164,8 @@ def parse_args(argv=None):
         p.error("seeds, workers, delay and intervals cannot be negative")
     if a.keep_intermediate < 0:
         p.error("--keep-intermediate cannot be negative")
+    if not math.isfinite(a.lr) or a.lr <= 0:
+        p.error("--lr must be positive and finite")
     if a.rollout % a.seq_len:
         p.error("--rollout must be divisible by --seq-len")
     if not (0 <= a.drop <= 1 and 0 <= a.blackout <= 1):
