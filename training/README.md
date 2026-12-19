@@ -1,13 +1,13 @@
 # 无人机信标导航训练
 
-从仓库根目录运行。所有新程序、依赖清单和测试都在 `training/`，直接调用已有 `backend.engine.Engine` 的物理、传感器、碰撞和任务逻辑。无需启动 FastAPI、WebSocket、浏览器或 Three.js。运行产物默认在 `training/runs/`，已被 Git 忽略。
+从仓库根目录运行。训练、仿真和验证共用根目录的 `requirements.txt`。训练程序和测试位于 `training/`，直接调用已有 `backend.engine.Engine` 的物理、传感器、碰撞和任务逻辑。无需启动 FastAPI、WebSocket、浏览器或 Three.js。运行产物默认在 `training/runs/`，已被 Git 忽略。
 
 ## 首次运行
 
-推荐 Python 3.12，建议新建虚拟环境。以下为从 GitHub 新下载的命令，已有仓库可用 `git fetch origin` 和 `git switch train` 切换。
+推荐 Python 3.12，建议新建虚拟环境。以下为从 GitHub 新下载的命令，已有仓库可用 `git fetch origin` 和 `git switch val` 切换。
 
 ```bash
-git clone -b train --single-branch https://github.com/Shang-Luo/UVA-3D.git
+git clone -b val --single-branch https://github.com/Shang-Luo/UVA-3D.git
 cd UVA-3D
 python -m venv training/.venv
 ```
@@ -15,7 +15,7 @@ python -m venv training/.venv
 Linux 或 macOS 执行 `source training/.venv/bin/activate`。Windows PowerShell 执行 `.\training\.venv\Scripts\Activate.ps1`。若 PowerShell 禁止激活，可将下面每条命令的 `python` 换为 `.\training\.venv\Scripts\python.exe`。
 
 ```bash
-python -m pip install -r training/requirements.txt
+python -m pip install -r requirements.txt
 python -m unittest discover -s training/tests -v
 ```
 
@@ -115,7 +115,7 @@ PPO 的 `loss = policy + 0.5 × value − 0.005 × entropy + 0.1 × risk`，在�
 - `model.py` 包含 PointNet 集合编码、四路融合、GRU 和动作、价值、风险头。教师 221,192 个参数，学生 56,584 个。训练采样未压缩的三维高斯动作并记录对应 log 概率，评测采用均值。经 tanh 和水平圆盘投影后，`safety.py` 按水平 2 m/s、竖直 1 m/s 限速，变换为仿真接口需要的东、北、上速度，再处理加速度、近点减速、扫掠制动和邻机外推。
 - 安全层使用去重前回波、ToF、下视测距和所有有效邻机。实测本仿真零指令制动的水平 2 m/s 和垂直 1 m/s 滑行距离分别约 0.53 m、0.25 m。包络半径额外加 0.10 m，基础延迟取 0.15 s。遮挡、盲区、邻机改变速度或姿态漂移均可能造成碰撞。
 - `env.py` 仅为同一有效航点计算进度，以平台事件判定通过、自动降落和再起飞。失锁时减速，两次连续有效接收后恢复，失锁超过 3 s 或超时均用重置前观测估值。`losses.py` 实现 GAE、风险窗口和蒸馏目标。`ppo.py` 保留段首记忆，跨回合清零，航点切换保留记忆。Adam 学习率由 0.0003 线性降至 0.00003，梯度范数裁剪 0.5。
-- `.pt` 是 PyTorch 训练检查点。可用 `training.runtime.policy_load` 在本地推理和评测。网页自定义算法上传入口接受 Python 源文件，无法直接上传这些权重。此分支保留原网页和后端接口。
+- `.pt` 是 PyTorch 训练检查点。可用 `training.runtime.policy_load` 在本地推理和评测。在仓库根目录运行 `python -m val` 后，可以从「算法管理」或[验证页面](../val/README.md)导入完整的 `.pt` 检查点。
 
 ## 教师到学生
 

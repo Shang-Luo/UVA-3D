@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 from fastapi import HTTPException, Request
 
-from .catalog import HERE, controllers
+from .catalog import HERE, MODEL_INSTALL_HINT, controllers
 from .flight import Network
 
 MAX_BYTES = 32 * 1024 * 1024
@@ -39,6 +39,8 @@ class Library:
             return meta, path, None
         try:
             return meta, path, Network(path)
+        except ImportError as exc:
+            raise ValueError(MODEL_INSTALL_HINT) from exc
         except Exception as exc:
             raise ValueError("模型无法加载，请检查依赖及检查点的完整性") from exc
 
@@ -75,10 +77,7 @@ class Library:
             content.seek(0)
             network = Network(content)
         except ImportError as exc:
-            raise HTTPException(
-                503,
-                "请安装 PyTorch 2.6 或更高版本及模型依赖后重启服务。运行 python -m pip install -r training/requirements.txt",
-            ) from exc
+            raise HTTPException(503, MODEL_INSTALL_HINT) from exc
         except Exception as exc:
             raise HTTPException(
                 422,

@@ -29,7 +29,7 @@ def compact(value):
 
 
 class Network:
-    """Torch is optional. Only load a policy on explicit validation."""
+    """Load PyTorch lazily when a checkpoint is imported or selected."""
 
     def __init__(self, path):
         import torch

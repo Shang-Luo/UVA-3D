@@ -43,7 +43,6 @@ PATTERNS = (
     "training/curriculum.py",
     "training/env.py",
     "training/model.py",
-    "training/requirements.txt",
     "training/runtime.py",
     "training/safety.py",
     "val/__init__.py",

@@ -1,6 +1,5 @@
 """Exercise web imports without distributing any actual training results."""
 
-import importlib.util
 import io
 import tempfile
 import unittest
@@ -12,8 +11,6 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from val.server import serve
-
-HAS_TORCH = importlib.util.find_spec("torch") is not None
 
 
 def checkpoint(kind="teacher", **extra):
@@ -70,7 +67,6 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(self.models(), [])
         self.assertEqual(list(self.folder.iterdir()), [])
 
-    @unittest.skipUnless(HAS_TORCH, "optional PyTorch")
     def test_identity_same_name_and_service_lifetime(self):
         first = checkpoint(
             args={"experiment_d": True, "eval_episodes": 3, "eval_seed": 12}
@@ -92,7 +88,6 @@ class CheckpointTests(unittest.TestCase):
         with TestClient(serve(self.folder)) as other:
             self.assertEqual(other.get("/api/checkpoints").json(), [])
 
-    @unittest.skipUnless(HAS_TORCH, "optional PyTorch")
     def test_invalid_weights_and_missing_dependency(self):
         import torch
 
@@ -105,10 +100,11 @@ class CheckpointTests(unittest.TestCase):
         with patch("val.weights.Network", side_effect=ImportError):
             error = self.upload(checkpoint())
             self.assertEqual(error.status_code, 503)
-            self.assertIn("requirements.txt", error.json()["detail"])
+            self.assertIn(
+                "python -m pip install -r requirements.txt", error.json()["detail"]
+            )
         self.assertEqual(self.models(), [])
 
-    @unittest.skipUnless(HAS_TORCH, "optional PyTorch")
     def test_validation_and_live_simulation_share_only_weights(self):
         meta = self.upload(checkpoint()).json()
         self.assertFalse((self.folder / "runs").exists())

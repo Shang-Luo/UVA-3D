@@ -1,4 +1,0 @@
-numpy>=2.0,<3
-pydantic>=2.10,<3
-torch>=2.6,<3
-tqdm>=4.66,<5

@@ -10,6 +10,10 @@ from backend.model import Aircraft, Model, Scene, demo
 from training.curriculum import course
 
 HERE = Path(__file__).resolve().parent
+MODEL_INSTALL_HINT = (
+    "模型需要 PyTorch 2.6 或更高版本。请在启动服务的 Python 环境中，"
+    "从项目根目录运行 python -m pip install -r requirements.txt，然后重启服务。"
+)
 RANDOM = {
     "empty": "空场",
     "pillar": "单柱",
@@ -81,7 +85,7 @@ def identify(path, mtime, size):
             data = torch.load(path, map_location="cpu", weights_only=True)
             info.update(checkpoint_metadata(data))
         except ImportError:
-            info["error"] = "请安装 training/requirements.txt 以加载权重"
+            info["error"] = MODEL_INSTALL_HINT
         except Exception:  # noqa: BLE001 - one broken optional checkpoint must not hide the others
             info["error"] = "请使用 train 分支生成的兼容检查点"
     return info

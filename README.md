@@ -4,10 +4,10 @@
 
 [下载 val 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/val.zip) · [运行说明、接口与示例](val/README.md)
 
-解压后进入项目根目录，推荐 Python 3.11 或 3.12。使用 `.pt` 模型时执行以下命令。
+推荐使用 Python 3.11 或 3.12。仿真、训练和验证共用根目录的 `requirements.txt`，其中已包含 PyTorch 和 tqdm。解压后进入项目根目录执行以下命令。
 
 ```bash
-python -m pip install -r requirements.txt -r training/requirements.txt
+python -m pip install -r requirements.txt
 python -m val
 ```
 
@@ -15,20 +15,15 @@ python -m val
 - [批量验证](http://127.0.0.1:3012/val/) 点击「导入 .pt」或把模型拖到页面。选择「全部验证」或「验证当前场景」。
 - 两个页面共用同一服务内的模型。已打开的验证页可点击左侧刷新按钮更新列表。网页导入仅在本次服务运行期间有效，请只导入可信文件。
 
-只运行 Python 脚本时可用以下命令。将最后的文件路径换成自己的 `step(state)` 脚本即可。
+升级旧版时，先用 Ctrl+C 停止旧服务，在原来的虚拟环境中重新执行上面两条命令，再刷新网页导入模型。前端已编译，无需安装 Node.js。
 
-```bash
-python -m pip install -r requirements.txt
-python -m val val/example.py
-```
-
-打开 [算法验证页](http://127.0.0.1:3012/val/)，选择「全部验证」或「验证当前场景」。也可直接执行 `python -m val`，从网页导入 .py 或在 `val/algorithms/` 中放入本机可信脚本。内置界面已编译。仅验证 Python 脚本无需安装 PyTorch 或 Node.js。
+验证 Python 脚本时可用 `python -m val val/example.py` 启动，把示例路径换成自己的 `step(state)` 脚本即可。也可直接在网页导入 `.py`，或将可信脚本放入 `val/algorithms/`。
 
 ## 仿真平台
 
 适用于集群算法、队形、感知数据接口和航线的桌面实验。FastAPI + NumPy 负责时间推进、运动、碰撞和采样。React + TypeScript + Three.js 负责编辑与渲染。WebSocket 的每个连接拥有独立仿真。单文件算法通过本地打包的 Pyodide 在浏览器 Worker 内执行。
 
-算法管理只提供 **单机信标导航** 和 **自定义 Python 算法**。直接体验可加载 [极限障碍长廊](#极限障碍长廊)。编写控制器请看 [Python 接口说明](docs/algorithm-api.md) 与 [可导入的航点示例](examples/waypoint.py)。
+算法管理支持 **单机信标导航**、**自定义 Python 算法** 和 **PyTorch 模型**。直接体验可加载 [极限障碍长廊](#极限障碍长廊)。编写控制器请看 [Python 接口说明](docs/algorithm-api.md) 与 [可导入的航点示例](examples/waypoint.py)。
 
 ## 快速启动
 
