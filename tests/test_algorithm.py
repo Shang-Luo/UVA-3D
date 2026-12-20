@@ -45,6 +45,33 @@ class AlgorithmTests(unittest.TestCase):
         self.assertFalse(frame["contact"])
         self.assertGreater(engine.pos[0, 0], 0.5)
 
+    def test_spectator_scan_is_independent_of_controller_and_inspector(self):
+        cfg = demo("grid")
+        cfg.drones = [
+            Aircraft(id="A", start=(1, 2, 3)),
+            Aircraft(id="B", start=(8, 2, 3)),
+        ]
+        engine, first = start(cfg, view=True)
+        self.assertEqual(first["scan"]["id"], "A")
+        self.assertEqual(first["scan"]["time"], 0)
+        self.assertEqual(first["scan"]["origin"][:2], [1, 2])
+        self.assertTrue(first["scan"]["points"])
+        self.assertNotIn("scan", first["control"])
+        self.assertNotIn("scan", engine.snapshot("imu", "A"))
+        switched = engine.snapshot("imu", "B")
+        self.assertEqual(switched["scan"]["id"], "B")
+        self.assertEqual(switched["scan"]["origin"][:2], [8, 2])
+        self.assertEqual(switched["detail"], engine.readings[1]["imu"])
+        self.assertIn("scan", engine.snapshot("", "A"))
+        self.assertNotIn("scan", engine.controller_frame())
+        engine.control({})
+        for _ in range(20):
+            engine.advance()
+        self.assertEqual(engine.snapshot()["scan"]["time"], 0.1)
+        cfg.drones[0].sensors["lidar"].enabled = False
+        _, no_lidar = start(cfg, view=True)
+        self.assertNotIn("scan", no_lidar)
+
     def test_control_allowlist_for_latest_history_and_inspector(self):
         cfg = demo("grid")
         cfg.vision.enabled = True

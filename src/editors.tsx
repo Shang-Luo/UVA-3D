@@ -1,4 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import {
+  type Algorithm,
+  CheckpointButton,
+  importCheckpoint,
+  modelInfo,
+  modelOption,
+} from "./checkpoints";
 import {
   Box,
   Cylinder,
@@ -9,6 +16,7 @@ import {
   Trash2,
   Plus,
   FileCode2,
+  Cpu,
   Radio,
   Plane,
   Upload,
@@ -404,7 +412,7 @@ export function RouteDetails({
   const w = s.waypoints[i];
   const solo = s.algorithm === "beacon";
   const info = w && waypoint(w);
-  const label = solo ? "单机信标导航" : "自定义 Python 算法";
+  const label = solo ? "单机信标导航" : "自定义算法";
   function update(point: Waypoint) {
     set({
       ...s,
@@ -544,7 +552,7 @@ export function RouteDetails({
           max={2}
         />
       ) : (
-        <p>脚本根据当前信标和传感器输出速度。平台自动切换航点、降落和复飞。</p>
+        <p>算法根据当前信标和传感器输出速度。平台自动切换航点、降落和复飞。</p>
       )}
       <div className="split setting">
         循环执行
@@ -576,65 +584,181 @@ export function Algorithms({
   apply: (s: Scene) => void;
   close: () => void;
 }) {
-  const [algo, choose] = useState(cfg.algorithm),
+  const [algo, choose] = useState<Scene["algorithm"] | "pt">(
+      cfg.algorithm === "custom" && client.checkpoint ? "pt" : cfg.algorithm,
+    ),
     [file, setFile] = useState(client.file),
+    [models, setModels] = useState<Algorithm[]>([]),
+    [modelId, setModelId] = useState(client.checkpoint?.id),
+    [safety, setSafety] = useState(client.safety),
+    [loading, setLoading] = useState(false),
     [err, setErr] = useState("");
+  const model =
+    models.find((m) => m.id === modelId) ??
+    models.find((m) => !m.error) ??
+    models[0];
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/checkpoints", { signal: controller.signal, cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list: Algorithm[]) =>
+        setModels((old) => [
+          ...old,
+          ...list.filter((a) => !old.some((b) => a.id === b.id)),
+        ]),
+      )
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  async function loadFile(f: File) {
+    if (loading) return;
+    setErr("");
+    try {
+      if (f.name.toLowerCase().endsWith(".pt")) {
+        setLoading(true);
+        const entry = await importCheckpoint(f);
+        setModels((old) => [entry, ...old.filter((m) => m.id !== entry.id)]);
+        setModelId(entry.id);
+        choose("pt");
+      } else {
+        if (!f.name.toLowerCase().endsWith(".py") || f.size > 200000)
+          throw Error("请选择 200 KB 以内的 .py 脚本或 .pt 模型");
+        setFile({ code: await f.text(), name: f.name });
+        choose("custom");
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+  const choices = [
+    [
+      "beacon",
+      Radio,
+      "单机信标导航",
+      "当前信标 + 激光雷达 · 三维避障 · 限速 2 m/s",
+    ],
+    [
+      "custom",
+      FileCode2,
+      "自定义 Python 算法",
+      "当前信标 + 传感器 · 10 Hz 速度控制 · 支持多机",
+    ],
+    [
+      "pt",
+      Cpu,
+      "PyTorch 模型",
+      "导入 .pt 权重 · 10 Hz 推理 · 支持教师与学生模型",
+    ],
+  ] as const;
   return (
     <Modal title="算法管理" close={close}>
-      <div className="body">
-        {(["beacon", "custom"] as const).map((key) => {
-          const beacon = key === "beacon";
-          return (
-            <button
-              key={key}
-              aria-pressed={algo === key}
-              className={"choice " + (algo === key ? "picked" : "")}
-              onClick={() => {
-                choose(key);
-                setErr("");
-              }}
-            >
-              {beacon ? <Radio /> : <FileCode2 />}
-              <span>
-                {beacon ? "单机信标导航" : "自定义 Python 算法"}
-                <small>
-                  {beacon
-                    ? "当前信标 + 激光雷达 · 三维避障 · 限速 2 m/s"
-                    : "当前信标 + 传感器 · 10 Hz 速度控制 · 支持多机"}
-                </small>
-              </span>
-              {algo === key && <Check />}
-            </button>
-          );
-        })}
-        <div className="actions">
+      <div
+        className="body"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (loading) return;
+          if (e.dataTransfer.files.length !== 1)
+            return setErr("每次请拖入一个 .py 或 .pt 文件");
+          loadFile(e.dataTransfer.files[0]);
+        }}
+      >
+        {choices.map(([key, Icon, label, desc]) => (
+          <button
+            key={key}
+            disabled={loading}
+            aria-pressed={algo === key}
+            className={"choice " + (algo === key ? "picked" : "")}
+            onClick={() => {
+              choose(key);
+              setErr("");
+            }}
+          >
+            <Icon />
+            <span>
+              {label}
+              <small>{desc}</small>
+            </span>
+            {algo === key && <Check />}
+          </button>
+        ))}
+        <div className="actions algorithm-actions">
           <label className="sub">
             <Upload />
-            导入 .py 文件
+            导入 .py
             <input
               hidden
+              disabled={loading}
               type="file"
               accept=".py"
-              onChange={async (e) => {
+              onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (!f) return;
                 e.target.value = "";
-                if (!f.name.toLowerCase().endsWith(".py") || f.size > 200000) {
-                  setErr("请选择不超过 200 KB 的 Python 文件");
-                  return;
-                }
-                setFile({ code: await f.text(), name: f.name });
-                setErr("");
-                choose("custom");
+                if (f) loadFile(f);
               }}
             />
           </label>
+          <CheckpointButton
+            disabled={false}
+            loading={loading}
+            openFile={loadFile}
+          />
           <a className="sub" href="/api/example?name=waypoint" download>
             <Download />
             航点示例
           </a>
         </div>
-        {err && <p className="red">{err}</p>}
+        {loading && <p role="status">正在检查模型结构和权重…</p>}
+        {err && (
+          <p role="alert" className="red">
+            {err}
+          </p>
+        )}
+        {algo === "pt" && model && (
+          <div className="pt-settings">
+            <select
+              aria-label="选择已导入模型"
+              value={model.id}
+              disabled={loading}
+              onChange={(e) => {
+                setModelId(e.currentTarget.value);
+                setErr("");
+              }}
+            >
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {modelOption(m)}
+                </option>
+              ))}
+            </select>
+            {model.error ? (
+              <p className="red">{model.error}</p>
+            ) : (
+              <small>
+                {modelInfo(model)} · {model.imported ? "服务内存" : "本机文件"}
+              </small>
+            )}
+            <div className="split setting">
+              程序干预
+              <Switch
+                on={safety}
+                title="程序干预"
+                toggle={() => setSafety(!safety)}
+              />
+            </div>
+            <small>
+              {model.experiment_d ? "实验 D 从竹林阶段起关闭干预。" : ""}
+              开启后可根据传感器数据降速或刹停。
+            </small>
+          </div>
+        )}
+        {algo === "pt" && !model && !loading && (
+          <p>
+            选择或拖入本项目的 .pt 检查点，支持 teacher、student 和 no_gru。
+          </p>
+        )}
         {algo === "custom" &&
           (file ? (
             <details className="apiHelp">
@@ -644,14 +768,15 @@ export function Algorithms({
           ) : (
             <p>请导入单个 .py 文件。可下载示例，在「空白网格」试飞。</p>
           ))}
-        <details className="apiHelp">
-          <summary>Python 接口说明</summary>
-          <p>
-            导航时每 0.1 个仿真秒调用一次 step(state)。每架无人机仅提供
-            id、sensors、samples 和当前信标
-            beacon。脚本无法直接读取地图、绝对位置或完整航线。
-          </p>
-          <pre>{`from math import hypot
+        {algo !== "pt" && (
+          <details className="apiHelp">
+            <summary>Python 接口说明</summary>
+            <p>
+              导航时每 0.1 个仿真秒调用一次 step(state)。每架无人机仅提供
+              id、sensors、samples 和当前信标
+              beacon。脚本无法直接读取地图、绝对位置或完整航线。
+            </p>
+            <pre>{`from math import hypot
 
 def step(state):
     d = state["drones"][0]
@@ -664,21 +789,22 @@ def step(state):
     k = max(1, hypot(x, y, z))
     v = [x / k, y / k, z / k]
     return {d["id"]: {"velocity": v}}`}</pre>
-          <p>
-            上例只跟踪单机信标。请在空白网格试飞。可下载「航点示例」查看雷达刹停逻辑。
-          </p>
-          <p>
-            beacon 包含相对机身的 relative、类型 kind 和范围半径
-            radius。无目标时为 None。雷达 points
-            与速度均按东、北、上排列，单位分别为 m、m/s。
-          </p>
-          <p>
-            脚本负责寻路与避障。进入中途点球体后自动切换，飞到降落区上方后平台接管制动和下降。落稳
-            1 秒后，若有后续航点则自动复飞。接管期间该机的速度指令不生效。
-          </p>
-        </details>
+            <p>
+              上例只跟踪单机信标。请在空白网格试飞。可下载「航点示例」查看雷达刹停逻辑。
+            </p>
+            <p>
+              beacon 包含相对机身的 relative、类型 kind 和范围半径
+              radius。无目标时为 None。雷达 points
+              与速度均按东、北、上排列，单位分别为 m、m/s。
+            </p>
+            <p>
+              脚本负责寻路与避障。进入中途点球体后自动切换，飞到降落区上方后平台接管制动和下降。落稳
+              1 秒后，若有后续航点则自动复飞。接管期间该机的速度指令不生效。
+            </p>
+          </details>
+        )}
         <p>
-          仅导入可信脚本。Python 在浏览器内运行，支持标准库。刷新后需重新导入。
+          仅导入可信文件。脚本在浏览器内运行，刷新后需重新导入。模型发送到当前服务，重启服务后清除。
         </p>
       </div>
       <footer>
@@ -688,7 +814,11 @@ def step(state):
         </button>
         <button
           className="primary"
-          disabled={algo === "custom" && !file}
+          disabled={
+            loading ||
+            (algo === "custom" && !file) ||
+            (algo === "pt" && (!model || !!model.error))
+          }
           onClick={() => {
             if (algo === "beacon" && cfg.drones.length !== 1)
               return setErr(
@@ -700,10 +830,12 @@ def step(state):
                 cfg.drones[0].sensors.lidar.hz < 5)
             )
               return setErr("请先启用至少 5 Hz 的激光雷达。");
-            client.file = file;
+            client.file = algo === "pt" ? undefined : file;
+            client.checkpoint = algo === "pt" ? model : undefined;
+            client.safety = safety;
             apply({
               ...cfg,
-              algorithm: algo,
+              algorithm: algo === "pt" ? "custom" : algo,
               cruise: algo === "beacon" ? Math.min(2, cfg.cruise) : cfg.cruise,
             });
           }}

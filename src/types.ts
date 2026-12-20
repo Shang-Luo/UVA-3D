@@ -99,6 +99,7 @@ export type Frame = {
     points: V[];
     count: number;
   };
+  scan?: { id: string; time: number; origin: V; points: V[] };
   vision: any;
   detail?: any;
 };

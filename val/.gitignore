@@ -1,0 +1,7 @@
+/runs/
+/algorithms/*
+!/algorithms/.gitkeep
+*.pt
+*.pth
+*.npz
+.venv/

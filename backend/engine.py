@@ -62,6 +62,8 @@ class Engine:
         self.messages = ["HELLO " + name for name in self.world.ids]
         self.vision = None
         self.commands = None
+        self.pilot = None
+        self._view_scan = None
         self.contact = self.world.collision(self.pos, self.pos, self.rot, self.rot)
         self.plan = []
         self.ceiling_issue = cfg.ceiling_issue()
@@ -290,13 +292,13 @@ class Engine:
         """Spectator data for rendering. Only control is forwarded to Python."""
         drones = []
         for i, name in enumerate(self.world.ids):
-            d = dict(
-                id=name,
-                position=self.pos[i].tolist(),
-                velocity=self.vel[i].tolist(),
-                rpy=self.rpy[i].tolist(),
-                battery=round(self.battery[i], 2),
-            )
+            d = {
+                "id": name,
+                "position": self.pos[i].tolist(),
+                "velocity": self.vel[i].tolist(),
+                "rpy": self.rpy[i].tolist(),
+                "battery": round(self.battery[i], 2),
+            }
             if self.missions:
                 mission = self.missions[i]
                 d["mission"] = {
@@ -305,23 +307,23 @@ class Engine:
                     **beacon_data(mission.signal(self.pos[i])),
                 }
             drones.append(d)
-        result = dict(
-            time=self.tick / HZ,
-            tick=self.tick,
-            physicsHz=HZ,
-            controlTicks=CONTROL_TICKS,
-            drones=drones,
-            target=self.target,
-            contact=self.contact,
-            finished=self.finished,
-            blocked=self.blocked,
-            plan=self.plan,
-            needControl=self.need_control,
-            vision=self.vision,
-        )
+        result = {
+            "time": self.tick / HZ,
+            "tick": self.tick,
+            "physicsHz": HZ,
+            "controlTicks": CONTROL_TICKS,
+            "drones": drones,
+            "target": self.target,
+            "contact": self.contact,
+            "finished": self.finished,
+            "blocked": self.blocked,
+            "plan": self.plan,
+            "needControl": self.need_control and self.pilot is None,
+            "vision": self.vision,
+        }
         if self.ceiling_issue:
             result["blockedReason"] = self.ceiling_issue
-        if self.need_control:
+        if result["needControl"]:
             result["control"] = self.control_state()
         if self.nav:
             signal = self.broadcast(self.pos[0])
@@ -334,10 +336,19 @@ class Engine:
                 "count": len(self.nav.points),
             }
             self.nav.pending = []
+        # Send the selected aircraft's latest real acquisition once to the
+        # spectator, even if the inspector is displaying a different sensor.
+        # The origin is never part of controller_frame() or control_state().
+        index = self.world.ids.index(selected) if selected in self.world.ids else 0
+        lidar = self.readings[index].get("lidar")
+        key = (index, lidar["time"]) if lidar else None
+        if lidar and key != self._view_scan:
+            result["scan"] = {"id": self.world.ids[index], **lidar}
+        self._view_scan = key
         if inspect and selected in self.world.ids:
             result["detail"] = (
                 self.vision
                 if inspect == "vision"
-                else self.readings[self.world.ids.index(selected)].get(inspect)
+                else self.readings[index].get(inspect)
             )
         return result
