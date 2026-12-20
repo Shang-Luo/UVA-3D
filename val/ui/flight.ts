@@ -3,7 +3,15 @@ import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { World, xyz } from "../../src/world";
-import { waypoint, type V, type View, type Scene } from "../../src/types";
+import {
+  layerKeys,
+  wallLayer,
+  waypoint,
+  type LayerSettings,
+  type V,
+  type View,
+  type Scene,
+} from "../../src/types";
 import { type Flight, locate } from "./data";
 import { RecordedCloud, type CloudMode } from "./cloud";
 
@@ -16,7 +24,7 @@ export class Replay {
   private mode: CloudMode = "scene";
   private scan?: RecordedCloud;
   private time = 0;
-  private paths: Line2[] = [];
+  private trails: Line2[] = [];
   private unbind: () => void;
   constructor(
     host: HTMLElement,
@@ -28,10 +36,11 @@ export class Replay {
     w.pacer.setLimit({ enabled: true, value: 45 });
     w.cameraMode = setView;
     this.unbind = w.keys.bind();
+    w.captureLiveTrail = false;
     w.setScene(scene);
     // Spectator-only cutaway. The perimeter remains solid for physics and LiDAR.
     scene.obstacles.forEach((o, i) => {
-      if (o.kind !== "box" || !o.id.startsWith("boundary-")) return;
+      if (wallLayer(o) !== "virtualWalls") return;
       w.objects[i].traverse((child) => {
         if (!(child instanceof Mesh)) return;
         child.material.transparent = true;
@@ -41,7 +50,6 @@ export class Replay {
       });
     });
     w.setLayer("paths", true);
-    w.setLayer("trails", false);
     w.select = (index) => {
       w.selected = this.mode === "scene" ? index : 0;
       w.dirty = true;
@@ -92,26 +100,27 @@ export class Replay {
         obj.frustumCulled = false;
         obj.renderOrder = width > 3 ? 2 : 3;
         w.scene.add(obj);
-        this.paths.push(obj);
+        this.trails.push(obj);
       }
     });
     this.seek(0);
     this.camera("orbit");
   }
-  setCloud(mode: CloudMode) {
-    if (!this.flight) return;
+  setDisplay(layers: LayerSettings, mode: CloudMode) {
     const w = this.world;
-    this.mode = mode;
-    if (mode !== "scene") w.selected = 0;
-    w.setPointView(mode !== "scene");
-    if (w.mapView) {
-      if (!this.scan) {
-        this.scan = new RecordedCloud(this.flight, w.renderer.getPixelRatio());
-        w.scene.add(this.scan);
-      }
+    this.mode = this.flight ? mode : "scene";
+    const mapping = this.mode !== "scene";
+    for (const key of layerKeys) {
+      w.setLayer(key, key === "shadows" && mapping ? false : layers[key]);
     }
-    w.vehicles.forEach((v, i) => (v.visible = !w.mapView || i === 0));
-    w.setLayer("shadows", !w.mapView);
+    if (!this.flight) return;
+    if (mapping) w.selected = 0;
+    w.setPointView(mapping);
+    if ((mapping || layers.cloud) && !this.scan) {
+      this.scan = new RecordedCloud(this.flight, w.renderer.getPixelRatio());
+      w.scene.add(this.scan);
+    }
+    w.vehicles.forEach((v, i) => (v.visible = !mapping || i === 0));
     this.seek(this.time);
   }
   seek(t: number) {
@@ -123,10 +132,10 @@ export class Replay {
       f = frames[k],
       n = frames[k + 1] ?? f;
     const r = f.t === n.t ? 0 : (t - f.t) / (n.t - f.t);
-    this.scan?.show(k, this.mode);
-    this.paths.forEach((path, i) => {
+    this.scan?.show(k, this.mode, w.layers.cloud);
+    this.trails.forEach((path, i) => {
       path.geometry.instanceCount = k;
-      path.visible = k > 0 && (!w.mapView || i < 2);
+      path.visible = w.layers.trails && k > 0 && (!w.mapView || i < 2);
     });
     const drones = f.pos.map((p, i) => ({
       id: this.scene.drones[i].id,

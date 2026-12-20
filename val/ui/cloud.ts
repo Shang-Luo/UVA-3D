@@ -109,8 +109,11 @@ export class RecordedCloud extends Group {
       new BufferAttribute(past.slice(0, b), 3),
     );
   }
-  show(k: number, mode: CloudMode) {
-    this.visible = mode !== "scene";
+  show(k: number, mode: CloudMode, overlay = false) {
+    this.visible = mode !== "scene" || overlay;
+    // Scene overlay matches the simulator. Exclusive LiDAR views always
+    // show the incoming scan and may also include accumulated history.
+    this.current.material.depthTest = mode !== "scene";
     const i = sourceIndex(k);
     this.current.geometry.setDrawRange(
       this.offsets[i],

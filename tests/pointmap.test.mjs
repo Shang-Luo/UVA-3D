@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { launchHits, PointMap } from "../src/pointmap.ts";
+import { RecordedCloud } from "../val/ui/cloud.ts";
 import { waypoint } from "../src/types.ts";
 
 test("the Three.js overlay and PLY agree on launch-relative ENU", () => {
@@ -102,4 +103,33 @@ test("custom scans evict old voxels and can later revisit them", () => {
     [80, 1, 1],
   ]);
   assert.equal(map.count, 35001);
+});
+
+test("test-mode scene overlays display only the active scan and keep replay history independent", () => {
+  const scan = Buffer.from(new Int16Array([500, 1000, 1500]).buffer).toString(
+    "base64",
+  );
+  const trace = {
+    scans: [scan],
+    frames: [0, 1, 2].map((x) => ({ scan: 0, hits: 1, pos: [[x, 0, 0]] })),
+  };
+  const cloud = new RecordedCloud(trace, 1);
+  const [history, current] = cloud.children;
+  cloud.show(2, "scene", false);
+  assert.equal(cloud.visible, false);
+  cloud.show(2, "scene", true);
+  assert.equal(cloud.visible, true);
+  assert.equal(current.material.depthTest, false);
+  assert.equal(history.visible, false);
+  assert.deepEqual(current.geometry.drawRange, { start: 1, count: 1 });
+  cloud.show(2, "history", false);
+  assert.equal(cloud.visible, true);
+  assert.equal(current.material.depthTest, true);
+  assert.equal(history.visible, true);
+  assert.equal(history.geometry.drawRange.count, 1);
+  cloud.show(0, "live", false);
+  assert.deepEqual(current.geometry.drawRange, { start: 0, count: 1 });
+  assert.equal(history.visible, false);
+  cloud.show(0, "scene", false);
+  assert.equal(cloud.visible, false);
 });

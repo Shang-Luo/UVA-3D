@@ -16,7 +16,6 @@ import {
   Download,
   Gauge,
   Keyboard,
-  Layers,
   Map as MapIcon,
   MapPinned,
   Maximize,
@@ -74,7 +73,7 @@ import {
   names,
   terrains,
   terrainName,
-  layerNames,
+  wallLayer,
   kinds,
   type Scene,
   type Kind,
@@ -86,6 +85,8 @@ import {
 } from "./types";
 import {
   DroneIcon,
+  LayerMenu,
+  LayerRows,
   SensorEditor,
   DataViewer,
   DroneEditor,
@@ -421,6 +422,13 @@ function App() {
         ? transform
         : null;
   function selectObstacles(indices: number[]) {
+    // Explicit selection in the sidebar must not leave handles on hidden walls.
+    if (w && cfg) {
+      for (const j of indices) {
+        const layer = wallLayer(cfg.obstacles[j]);
+        if (layer && !w.layers[layer]) w.setLayer(layer, true);
+      }
+    }
     setCeilingSelected(false);
     setMapDraft(undefined);
     chooseTransform("translate");
@@ -768,7 +776,10 @@ function App() {
           show("最多 100 个障碍物");
           return;
         }
-        const obstacles = [...cfg.obstacles, w.placementAt(p)];
+        const next = w.placementAt(p);
+        const layer = wallLayer(next);
+        if (layer && !w.layers[layer]) w.setLayer(layer, true);
+        const obstacles = [...cfg.obstacles, next];
         chooseTransform("translate");
         pick(null);
         setSelection([obstacles.length - 1]);
@@ -816,7 +827,18 @@ function App() {
           "移动 " + selection.length + " 个障碍物",
         );
     }
-  }, [w, cfg, mode, tool, groundSnap, modelSnap, snap, selection]);
+  }, [
+    w,
+    cfg,
+    mode,
+    tool,
+    groundSnap,
+    modelSnap,
+    snap,
+    selection,
+    layers?.virtualWalls,
+    layers?.viewWalls,
+  ]);
   useEffect(() => {
     client.watch(drone?.id ?? "", sensor);
   }, [i, sensor, cfg]);
@@ -934,6 +956,14 @@ function App() {
       return;
     }
     w.setLayer(k, !w.layers[k]);
+    if (
+      mode === "map" &&
+      (k === "virtualWalls" || k === "viewWalls") &&
+      !w.layers[k]
+    ) {
+      const visible = selection.filter((j) => w.objects[j]?.visible);
+      if (visible.length !== selection.length) selectObstacles(visible);
+    }
     rerender((v) => v + 1);
   }
   function viewChange(v: Cam) {
@@ -1364,33 +1394,13 @@ function App() {
                     </div>
                   )}
                 </div>
-                <div className="anchor">
-                  <button
-                    className="hud"
-                    title="显示图层"
-                    onClick={() => toggle("layer")}
-                  >
-                    <Layers />
-                  </button>
-                  {menu === "layer" && (
-                    <div
-                      className="menu end"
-                      role="group"
-                      aria-label="显示图层"
-                    >
-                      {(Object.keys(layerNames) as Layer[]).map((k) => (
-                        <div key={k} className="split">
-                          {layerNames[k]}
-                          <Switch
-                            title={layerNames[k]}
-                            on={w.layers[k]}
-                            toggle={() => changeLayer(k)}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <LayerMenu
+                  open={menu === "layer"}
+                  toggle={() => toggle("layer")}
+                  buttonClass="hud"
+                  layers={w.layers}
+                  change={changeLayer}
+                />
                 <button
                   className="hud maximize"
                   title={full ? "退出全屏" : "全屏视图"}
@@ -2018,16 +2028,7 @@ function App() {
                   </label>
                 </div>
                 <h4>图层显示</h4>
-                {(Object.keys(layerNames) as Layer[]).map((k) => (
-                  <div key={k} className="split setting">
-                    {layerNames[k]}
-                    <Switch
-                      title={layerNames[k]}
-                      on={w.layers[k]}
-                      toggle={() => changeLayer(k)}
-                    />
-                  </div>
-                ))}
+                <LayerRows layers={w.layers} change={changeLayer} settings />
               </div>
               <footer>
                 <small>AeroSwarm v1.0</small>

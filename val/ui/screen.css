@@ -1113,7 +1113,7 @@
   --right: clamp(292px, 22vw, 352px);
 }
 .lab .stage-wrap {
-  container-type: inline-size;
+  container-type: size;
 }
 .lab .cloud-mode,
 .lab .cloud-switch,
@@ -1428,7 +1428,7 @@
     font-size: 11.5px;
   }
 }
-@container (max-width:555px) {
+@container (max-width:610px) {
   .lab .cam {
     top: 9px;
     left: 9px;

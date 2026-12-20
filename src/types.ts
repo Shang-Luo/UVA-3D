@@ -160,17 +160,38 @@ export const mounts: Record<string, string> = {
   baro: "机身",
   mag: "机身",
 };
-export type Layer =
-  "labels" | "grid" | "paths" | "trails" | "shadows" | "cloud" | "ceiling";
-export const layerNames: Record<Layer, string> = {
+export const layerNames = {
   labels: "编号标签",
   grid: "地面网格",
   ceiling: "禁飞高度",
+  virtualWalls: "虚拟墙",
+  viewWalls: "视图墙",
   paths: "任务航线",
   trails: "飞行轨迹",
   shadows: "地面阴影",
   cloud: "激光点云",
 };
+export type Layer = keyof typeof layerNames;
+export type LayerSettings = Record<Layer, boolean>;
+export const layerKeys = Object.keys(layerNames) as Layer[];
+export const defaultLayers: LayerSettings = {
+  labels: true,
+  grid: true,
+  ceiling: true,
+  virtualWalls: true,
+  viewWalls: true,
+  paths: true,
+  trails: true,
+  shadows: true,
+  cloud: false,
+};
+
+// The v1 map protocol reserves boundary-* boxes for perimeter walls.
+// Display groups never change obstacle geometry, sensor returns or collisions.
+export function wallLayer(o: Obstacle) {
+  if (o.kind !== "box") return;
+  return o.id.startsWith("boundary-") ? "virtualWalls" : "viewWalls";
+}
 export const clock = (t: number) =>
   [Math.floor(t / 3600), Math.floor(t / 60) % 60, Math.floor(t) % 60]
     .map((n) => String(n).padStart(2, "0"))

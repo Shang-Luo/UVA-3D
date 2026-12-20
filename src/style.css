@@ -901,6 +901,18 @@ button.hud:hover,
   left: auto;
   right: 0;
 }
+.layer-menu {
+  max-height: max(96px, calc(100dvh - 180px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.layer-menu > .split:hover {
+  background: #ffffff06;
+}
+.layer-picker > button[aria-expanded="true"] {
+  color: var(--mint);
+  border-color: #409c89;
+}
 .menu.above {
   bottom: calc(100% + 16px);
   left: auto;

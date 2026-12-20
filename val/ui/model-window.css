@@ -319,7 +319,7 @@
   margin: 4px 0 0;
   line-height: 1.6;
 }
-@container (max-width:555px) {
+@container (max-width:610px) {
   .inspector-bounds {
     inset: 102px 27px 9px;
   }

@@ -21,6 +21,8 @@ import { aircraft, ground, desert, obstacle } from "./models";
 import {
   MAP_HALF,
   defaultCeiling,
+  defaultLayers,
+  wallLayer,
   type Kind,
   waypoint,
   airframe as spec,
@@ -178,15 +180,9 @@ export class World {
   clock = 0;
   view: View = "orbit";
   mode: Mode = "sim";
-  layers: Record<Layer, boolean> = {
-    grid: true,
-    ceiling: true,
-    labels: true,
-    trails: true,
-    paths: false,
-    shadows: true,
-    cloud: false,
-  };
+  layers = { ...defaultLayers };
+  // Replays supply their own time-indexed geometry, including on rewind.
+  captureLiveTrail = true;
   cfg!: Scene;
   frame?: Frame;
   selected = 0;
@@ -395,7 +391,10 @@ export class World {
         }
       } else {
         const elements = this.mode === "map" ? this.objects : this.vehicles;
-        const hit = rc.intersectObjects(elements, true)[0];
+        const hit = rc.intersectObjects(
+          elements.filter((obj) => obj.visible),
+          true,
+        )[0];
         if (hit) {
           let obj = hit.object;
           while (obj.parent && obj.parent !== this.root) obj = obj.parent;
@@ -464,7 +463,10 @@ export class World {
       );
       return rc;
     };
-    const hit = rayAt(e).intersectObjects(this.objects, true)[0];
+    const hit = rayAt(e).intersectObjects(
+      this.objects.filter((obj) => obj.visible),
+      true,
+    )[0];
     if (!hit) return;
     let node = hit.object;
     while (node.parent && node.parent !== this.root) node = node.parent;
@@ -594,11 +596,11 @@ export class World {
     exclude: number[] = [],
   ) {
     this.groundSnap = ground;
-    this.snapSurfaces = models
-      ? this.objects.filter((_, i) => !exclude.includes(i))
-      : [];
+    const target = (_: unknown, i: number) =>
+      this.objects[i].visible && !exclude.includes(i);
+    this.snapSurfaces = models ? this.objects.filter(target) : [];
     this.targets = modelTargets(
-      models ? this.cfg.obstacles.filter((_, i) => !exclude.includes(i)) : [],
+      models ? this.cfg.obstacles.filter(target) : [],
     );
     this.solids = [];
     if (models || ground) {
@@ -961,6 +963,7 @@ export class World {
         this.root.add(sky);
       }
       this.objects = cfg.obstacles.map(obstacle);
+      this.updateWalls();
       for (const obj of this.objects) this.root.add(obj);
     }
     const prototype = aircraft();
@@ -1115,8 +1118,16 @@ export class World {
     }
     this.dirty = true;
   }
+  private updateWalls() {
+    this.objects.forEach((obj, i) => {
+      const key = wallLayer(this.cfg.obstacles[i]);
+      if (key) obj.visible = this.layers[key];
+    });
+  }
   setLayer(key: Layer, value: boolean) {
+    if (this.layers[key] === value) return;
     this.layers[key] = value;
+    if (key === "virtualWalls" || key === "viewWalls") this.updateWalls();
     if (key === "grid" && this.plane) {
       this.root.remove(this.plane);
       clear(this.plane);
@@ -1175,7 +1186,10 @@ export class World {
       const [a, b, c] = d.rpy;
       m.rotation.set(a, c, -b, "YZX");
     });
-    if (f.time - this.clock >= 0.08 || f.time < this.clock) {
+    if (
+      this.captureLiveTrail &&
+      (f.time - this.clock >= 0.08 || f.time < this.clock)
+    ) {
       this.trailsChanged = true;
       this.clock = f.time;
       this.trails.forEach((pts, i) => {

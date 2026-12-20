@@ -358,8 +358,29 @@
   top: 15px;
   right: 15px;
 }
-.lab .view-tools > .glass {
+.lab .view-tools > .glass,
+.lab .layer-key {
   position: static;
+}
+.lab .layer-key {
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+}
+.lab .layer-picker {
+  z-index: 12;
+}
+.lab .layer-menu {
+  max-height: calc(100cqh - 74px);
+}
+.lab .layer-menu .switch {
+  padding: 0;
+  min-height: 0;
+  border-radius: 14px;
+  background: #46515e;
+}
+.lab .layer-menu .switch.on {
+  background: var(--mint);
 }
 .lab .inspect-key {
   min-height: 40px;
@@ -382,7 +403,7 @@
 .lab .cloud-switch {
   right: 15px;
 }
-@container (max-width:635px) {
+@container (max-width:690px) {
   .lab .inspect-key span {
     display: none;
   }
@@ -391,12 +412,17 @@
     padding: 0;
   }
 }
-@container (max-width:555px) {
+@container (max-width:610px) {
   .lab .view-tools {
     position: static;
   }
   .lab .view-tools > .glass {
     position: absolute;
+  }
+  .lab .layer-picker {
+    position: absolute;
+    top: 9px;
+    right: 107px;
   }
   .lab .expand-key {
     right: 58px;
@@ -413,7 +439,7 @@
     right: auto;
   }
 }
-@container (max-width:335px) {
+@container (max-width:365px) {
   .lab .cam svg {
     display: none;
   }

@@ -2,7 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Box3, Vector3 } from "three";
 import { aircraft, obstacle } from "../src/models.ts";
-import { droneWidth } from "../src/types.ts";
+import {
+  defaultLayers,
+  droneWidth,
+  layerNames,
+  wallLayer,
+} from "../src/types.ts";
 import dimensions from "../backend/dimensions.json" with { type: "json" };
 
 function checkBounds(object, min, max) {
@@ -43,3 +48,31 @@ for (const [kind, size] of Object.entries(dimensions.obstacles)) {
     }
   });
 }
+
+test("the two display layers separate perimeter and course walls, including gate frames", () => {
+  assert.deepEqual(
+    Object.keys(defaultLayers).sort(),
+    Object.keys(layerNames).sort(),
+  );
+  const layout = [
+    { kind: "box", id: "boundary-09" },
+    { kind: "box", id: "wall-01" },
+    { kind: "box", id: "jamb-02" },
+    { kind: "box", id: "sill-03" },
+    { kind: "box", id: "lintel-04" },
+    { kind: "box", id: "OBJ-001" },
+    { kind: "container", id: "cargo-04" },
+    { kind: "column", id: "bamboo-02" },
+    { kind: "rock", id: "boundary-10" },
+  ];
+  const groups = layout.map(wallLayer);
+  assert.deepEqual(groups, [
+    "virtualWalls",
+    ...Array(5).fill("viewWalls"),
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  assert.equal(defaultLayers.virtualWalls, true);
+  assert.equal(defaultLayers.viewWalls, true);
+});

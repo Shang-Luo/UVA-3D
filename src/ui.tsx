@@ -8,6 +8,7 @@ import {
   Move3D,
   Focus,
   ArrowDownToLine,
+  Layers,
   Share2,
   Camera,
   Scan,
@@ -22,6 +23,10 @@ import {
 } from "lucide-react";
 import {
   dirs,
+  layerKeys,
+  layerNames,
+  type Layer,
+  type LayerSettings,
   MAP_HALF,
   mounts,
   names,
@@ -133,6 +138,63 @@ export function Switch({
     >
       <i />
     </button>
+  );
+}
+type LayerControls = {
+  layers: LayerSettings;
+  change: (layer: Layer) => void;
+  cloudHint?: string;
+};
+export function LayerRows({
+  layers,
+  change,
+  cloudHint,
+  settings,
+}: LayerControls & { settings?: boolean }) {
+  const hints: Partial<Record<Layer, string>> = {
+    virtualWalls: "控制题目四周围墙的显示，碰撞和感知仍生效",
+    viewWalls: "控制场内长方体墙和门框的显示，碰撞和感知仍生效",
+    cloud: cloudHint,
+  };
+  return layerKeys.map((key) => (
+    <div
+      key={key}
+      className={settings ? "split setting" : "split"}
+      title={hints[key]}
+    >
+      {layerNames[key]}
+      <Switch
+        title={layerNames[key]}
+        on={layers[key]}
+        toggle={() => change(key)}
+      />
+    </div>
+  ));
+}
+export function LayerMenu({
+  open,
+  toggle,
+  buttonClass,
+  ...controls
+}: LayerControls & { open: boolean; toggle: () => void; buttonClass: string }) {
+  return (
+    <div className="anchor layer-picker">
+      <button
+        type="button"
+        className={buttonClass}
+        title="显示图层"
+        aria-label="显示图层"
+        aria-expanded={open}
+        onClick={toggle}
+      >
+        <Layers />
+      </button>
+      {open && (
+        <div className="menu end layer-menu" role="group" aria-label="显示图层">
+          <LayerRows {...controls} />
+        </div>
+      )}
+    </div>
   );
 }
 export function Num({

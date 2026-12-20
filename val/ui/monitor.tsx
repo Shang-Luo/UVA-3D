@@ -10,7 +10,7 @@ import {
   Download,
   Focus,
   Gauge,
-  Layers,
+  ArrowDownToLine,
   LoaderCircle,
   LocateFixed,
   Maximize,
@@ -25,9 +25,9 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { type Scene, type View } from "../../src/types";
+import { defaultLayers, type Scene, type View } from "../../src/types";
 import { type LoadedProblem, readProblem, fromScene } from "../../src/problem";
-import { jsonFile } from "../../src/ui";
+import { jsonFile, LayerMenu } from "../../src/ui";
 import { importCheckpoint } from "../../src/checkpoints";
 import {
   type Algorithm,
@@ -66,7 +66,7 @@ import "./model-window.css";
 
 const views = [
   ["orbit", "自由视角", Orbit],
-  ["top", "俯视", Layers],
+  ["top", "俯视", ArrowDownToLine],
   ["follow", "跟随", LocateFixed],
 ] as const;
 const mobile = () => window.innerWidth <= 1000;
@@ -186,6 +186,8 @@ export function Validation({
   const [flight, setFlight] = useState<Flight>();
   const [cloud, setCloud] = useState<CloudMode>("scene");
   const [view, setView] = useState<View>("orbit");
+  const [layers, setLayers] = useState(() => ({ ...defaultLayers }));
+  const [layerOpen, setLayerOpen] = useState(false);
   const [speedup, setSpeed] = useState(1);
   const [at, setAt] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -511,8 +513,17 @@ export function Validation({
     };
   }, [flight, scene]);
   useEffect(() => {
-    player.current?.setCloud(cloud);
-  }, [cloud, flight]);
+    player.current?.setDisplay(layers, cloud);
+  }, [layers, cloud, flight, scene]);
+  useEffect(() => {
+    if (!layerOpen) return;
+    function dismiss(event: PointerEvent) {
+      if (!(event.target as Element).closest(".layer-picker"))
+        setLayerOpen(false);
+    }
+    window.addEventListener("pointerdown", dismiss);
+    return () => window.removeEventListener("pointerdown", dismiss);
+  }, [layerOpen]);
   useEffect(() => {
     player.current?.seek(at);
   }, [at]);
@@ -539,6 +550,10 @@ export function Validation({
   }, [playing, flight, speedup]);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape" && layerOpen) {
+        setLayerOpen(false);
+        return;
+      }
       if (
         popup ||
         e.ctrlKey ||
@@ -867,6 +882,20 @@ export function Validation({
                   点云视图
                 </button>
               </div>
+              <LayerMenu
+                buttonClass="glass layer-key"
+                open={layerOpen}
+                toggle={() => setLayerOpen((open) => !open)}
+                layers={layers}
+                change={(key) =>
+                  setLayers((old) => ({ ...old, [key]: !old[key] }))
+                }
+                cloudHint={
+                  flight
+                    ? "在场景中叠加当前帧点云"
+                    : "选择已验证的测试点后，在场景中叠加当前帧点云"
+                }
+              />
               <button
                 className="glass expand-key"
                 onClick={() => setFull(!full)}
