@@ -17,13 +17,18 @@ class EvaluationTests(unittest.TestCase):
     def setUpClass(cls):
         torch.set_num_threads(1)
 
-    def test_direct_obeys_axis_limits_and_beacon_lock(self):
+    def test_direct_acceleration_and_beacon_lock(self):
         beacon = np.zeros((3, 8), np.float32)
         beacon[:, :3] = [[0.3, 0.4, 1.0], [0.3, 0.4, 0.1], [1, 0, 0]]
         beacon[:2, 6] = 1
         action, _, _ = _act(None, {"beacon": beacon}, None, "cpu")
         np.testing.assert_allclose(
-            action, [[0.15, 0.2, 1.0], [0.6, 0.8, 0.4], [0, 0, 0]]
+            action,
+            [
+                [0.6 / np.sqrt(1.25), 0.8 / np.sqrt(1.25), 2 / np.sqrt(1.25)],
+                [0.6, 0.8, 0.2],
+                [0, 0, 0],
+            ],
         )
 
     def test_risk_prior_is_pooled_and_tail_is_censored_per_drone(self):
@@ -36,7 +41,7 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual((stats["risk_n"], stats["risk_positives"]), (10, 9))
         row = {
             "success": False,
-            "collision": "peer",
+            "collision": "ceiling",
             "interrupted": False,
             "blocked": False,
             "timeout": False,
@@ -50,7 +55,7 @@ class EvaluationTests(unittest.TestCase):
         self.assertLess(result["risk_bce"], result["prior_bce"])
         self.assertEqual(result["interventions_per_1000"], 200)
         self.assertIsNone(result["median_success_time"])
-        self.assertEqual(result["peer_collision_rate"], 1)
+        self.assertEqual(result["ceiling_collision_rate"], 1)
         self.assertFalse(_summary([{**row, **stats, "risk_nll": 10.0}])["risk_ok"])
         self.assertFalse(_summary([{**row, **stats, "risk_n": 9}])["risk_ok"])
 
@@ -64,7 +69,7 @@ class EvaluationTests(unittest.TestCase):
 
     def test_paired_resampling_reuses_map_not_row_order(self):
         ref = [{"seed": i, "success": True, "collision": ""} for i in range(100)]
-        candidate = [{**ref[0], "success": False, "collision": "peer"}, *ref[1:]]
+        candidate = [{**ref[0], "success": False, "collision": "ceiling"}, *ref[1:]]
         result = _paired(ref, candidate, 7)
         self.assertEqual(result, _paired(ref, list(reversed(candidate)) * 3, 7))
         self.assertAlmostEqual(result["success_delta"], -0.01)
@@ -83,14 +88,14 @@ class EvaluationTests(unittest.TestCase):
         model = Policy("student")
         starts = []
         model.register_forward_pre_hook(lambda m, args: starts.append(args[1] is None))
-        metrics = evaluate(model, "empty", episodes=2, seed=73, max_steps=3)
+        metrics = evaluate(model, "straight", episodes=2, seed=73, max_steps=3)
         self.assertTrue(model.training)
         self.assertEqual(starts, [True, False, False] * 2)
         self.assertEqual(metrics["timeout_rate"], 1)
         self.assertIsNone(metrics["risk_bce"])
         self.assertFalse(metrics["risk_ok"])
 
-    def test_cli_pairing_and_scripted_trace(self):
+    def test_cli_pairing_and_mission_trace(self):
         with tempfile.TemporaryDirectory() as d, redirect_stdout(io.StringIO()):
             out = Path(d)
             main(
@@ -98,7 +103,7 @@ class EvaluationTests(unittest.TestCase):
                     "--out",
                     d,
                     "--stage",
-                    "scripted",
+                    "mission",
                     "--episodes",
                     "2",
                     "--seed",
@@ -109,13 +114,12 @@ class EvaluationTests(unittest.TestCase):
                     "a=direct",
                     "--policy",
                     "b=direct",
-                    "--experiment-d",
                     "--trace",
                 ]
             )
             report = json.loads((out / "summary.json").read_text())
             self.assertEqual(
-                report["stages"]["scripted"]["b"]["paired"]["success_ci95"], [0.0, 0.0]
+                report["stages"]["mission"]["b"]["paired"]["success_ci95"], [0.0, 0.0]
             )
             episodes = [
                 json.loads(line)
@@ -123,10 +127,10 @@ class EvaluationTests(unittest.TestCase):
             ]
             self.assertEqual([r["seed"] for r in episodes], [120, 121] * 2)
             self.assertTrue(all(r["unshielded"] for r in episodes))
-            trace = json.loads((out / "traces/scripted_b_0.json").read_text())
+            trace = json.loads((out / "traces/mission_b_0.json").read_text())
             self.assertEqual(trace["times"], [0.0, 0.1, 0.2])
-            self.assertEqual(len(trace["routes"]), 2)
-            self.assertEqual(np.shape(trace["positions"]), (3, 2, 3))
+            self.assertEqual(len(trace["routes"]), 1)
+            self.assertEqual(np.shape(trace["positions"]), (3, 1, 3))
             self.assertEqual(np.shape(trace["executed"]), (2, 1, 3))
             self.assertEqual(trace["seed"], 120)
             self.assertTrue(trace["timeout"])

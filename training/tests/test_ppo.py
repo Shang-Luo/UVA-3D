@@ -12,7 +12,10 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from training.model import Policy, distribution
+from training.adapter import ACTION_SPACE
+from training.curriculum import STAGES
+from training.env import COLLISION_REWARD
+from training.model import Policy, distribution, project
 from training.ppo import Progress, Rollout, forward, train
 from training.runtime import configure, policy_load, save, save_intermediate
 from training.train import parse_args
@@ -54,9 +57,9 @@ class PPOTests(unittest.TestCase):
         )
 
     def test_serial_and_parallel_agree(self):
-        config = {"stage": "swarm2", "max_steps": 2}
+        config = {"stage": "gate_pair", "max_steps": 2}
         with VectorEnv(3, 0, 41, config) as local, VectorEnv(3, 2, 41, config) as pool:
-            action = np.random.default_rng(17).normal(size=(6, 3))
+            action = np.random.default_rng(17).normal(size=(3, 3))
             for t in range(3):
                 a, b = local.step(action), pool.step(action)
                 for k in local.obs:
@@ -64,7 +67,7 @@ class PPOTests(unittest.TestCase):
                 np.testing.assert_allclose(a[0], b[0])
                 self.assertEqual(a[5], b[5])
                 self.assertEqual(a[6], None)
-                self.assertEqual(pool.reset_mask.tolist(), [t == 1] * 6)
+                self.assertEqual(pool.reset_mask.tolist(), [t == 1] * 3)
                 if t == 1:
                     self.assertEqual(len({ep["seed"] for ep in a[5]}), 3)
                     for k in a[4]:
@@ -73,7 +76,7 @@ class PPOTests(unittest.TestCase):
 
     def test_chunk_replay_and_truncation(self):
         policy = Policy("teacher")
-        with VectorEnv(2, 0, 7, {"stage": "empty", "max_steps": 3}) as vec:
+        with VectorEnv(2, 0, 7, {"stage": "straight", "max_steps": 3}) as vec:
             sampler = Rollout(vec, policy, None, torch.device("cpu"))
             data, episodes, replay = sampler.collect(8, 2)
             self.assertEqual(len(episodes), 4)
@@ -94,29 +97,20 @@ class PPOTests(unittest.TestCase):
             )
             self.assertFalse(data["risk_mask"].any())
             self.assertTrue(
-                (data["returns"][data["trunc"]] != data["reward"][data["trunc"]]).all()
+                (
+                    data["returns"][data["trunc"]]
+                    != data["reward"][data["trunc"]] / abs(COLLISION_REWARD)
+                ).all()
             )
 
-    def test_early_finish_does_not_include_peer_failure(self):
+    def test_rollout_executes_sampled_acceleration(self):
         policy = Policy()
-        with VectorEnv(1, 0, 7, {"stage": "swarm2", "max_steps": 10}) as vec:
-            real_step = vec.step
-
-            def step(actions):
-                result = real_step(actions)
-                if vec.slots[0].length == 1:
-                    result[3][0]["finished"][0] = True
-                    result[0][0] = 10.0
-                else:
-                    result[0][:] = -30.0
-                    result[3][0]["collided"][:] = True
-                return result
-
-            vec.step = step
-            data, _, _ = Rollout(vec, policy, None, "cpu").collect(2, 2)
-            self.assertAlmostEqual(float(data["returns"][0, 0]), 10.0, places=5)
-            self.assertEqual(data["risk"][0, 0], 0.0)
-            self.assertEqual(data["risk"][1, 0], 1.0)
+        with VectorEnv(1, 0, 7, {"stage": "gate_pair", "max_steps": 10}) as vec:
+            with patch.object(vec, "step", wraps=vec.step) as step:
+                data, _, _ = Rollout(vec, policy, None, "cpu").collect(2, 2)
+            applied = np.stack([call.args[0][0] for call in step.call_args_list])
+            np.testing.assert_allclose(applied, project(data["u"][0]).numpy())
+            self.assertTrue((data["valid"]).all())
 
     def test_checkpoint_resume_render_and_logs(self):
         stream = io.StringIO()
@@ -161,58 +155,58 @@ class PPOTests(unittest.TestCase):
             train(self.args("--curriculum", "--stage-budget", "8", "--save-every", "1"))
         _, first = policy_load(self.path / "step-4.pt")
         self.assertEqual(first["consecutive"], 1)
-        self.assertEqual(first["stage"], "empty")
+        self.assertEqual(first["stage"], "straight")
         args = self.args("--resume", str(self.path / "step-4.pt"), "--eval-seed", "99")
         self.assertEqual(Progress.restore(args, first).consecutive, 0)
         _, second = policy_load(self.path / "step-8.pt")
-        self.assertEqual((second["stage"], second["stage_steps"]), ("pillar", 0))
-        _, best = policy_load(self.path / "best-empty.pt")
-        _, final = policy_load(self.path / "final-empty.pt")
+        self.assertEqual((second["stage"], second["stage_steps"]), ("wall", 0))
+        _, best = policy_load(self.path / "best-straight.pt")
+        _, final = policy_load(self.path / "final-straight.pt")
         self.assertEqual(best["steps"], 4)
-        self.assertEqual((final["stage"], final["steps"]), ("empty", 8))
+        self.assertEqual((final["stage"], final["steps"]), ("straight", 8))
         self.assertEqual(final["stage_end"], "passed")
         self.assertEqual(final["consecutive"], 2)
         self.assertNotIn("stage_end", second)
         self.assertEqual(len(list((self.path / "intermediate").glob("*.pt"))), 1)
 
-    def test_d_old_checkpoint_and_new_benchmark(self):
-        with redirect_stdout(io.StringIO()):
-            train(self.args("--stage", "forest"))
-        p = self.path / "latest.pt"
-        _, state = policy_load(p)
-        state["args"].pop("experiment_d")
-        state.pop("lowest_loss")
-        state["consecutive"] = 1
-        state["best"] = (1.0, 0.0, 1000.0)
-        save(p, state)
-        args = self.args("--experiment-d", "--resume", str(p), "--steps", "12")
-        restored = Progress.restore(args, state)
-        self.assertEqual((restored.steps, restored.stage), (8, "forest"))
-        self.assertEqual((restored.consecutive, restored.best), (0, None))
-        with redirect_stdout(io.StringIO()):
-            train(args)
-        rows = [
-            json.loads(s)
-            for s in (self.path / "validation.jsonl").read_text().splitlines()
-        ]
-        self.assertEqual([r["unshielded"] for r in rows], [False, False, True])
-        _, best = policy_load(self.path / "best-forest.pt")
-        self.assertEqual(best["steps"], 12)
-        self.assertTrue(best["args"]["experiment_d"])
+    def test_reject_velocity_checkpoints(self):
+        p = self.path / "old.pt"
+        for marker in ({}, {"action_space": "velocity"}):
+            save(p, {**marker, "kind": "teacher", "model": Policy().state_dict()})
+            for option in ("--init", "--resume"):
+                with self.assertRaisesRegex(ValueError, "加速度"):
+                    train(self.args(option, str(p)))
+
+    def test_all_curriculum_transitions(self):
+        progress = Progress(STAGES[0], 4)
+        for expected in STAGES[1:]:
+            progress.steps += 8
+            progress.stage_steps = 8
+            progress.consecutive = 2
+            progress.advance(4)
+            self.assertEqual(progress.stage, expected)
+            self.assertEqual((progress.stage_steps, progress.consecutive), (0, 0))
+            self.assertEqual(progress.next_eval, progress.steps + 4)
 
     def test_lowest_loss_is_independent_and_survives_resume(self):
         with redirect_stdout(io.StringIO()):
             train(self.args("--eval-episodes", "0"))
-            train(self.args(
-                "--resume", str(self.path / "latest.pt"), "--steps", "12",
-                "--eval-episodes", "0",
-            ))
+            train(
+                self.args(
+                    "--resume",
+                    str(self.path / "latest.pt"),
+                    "--steps",
+                    "12",
+                    "--eval-episodes",
+                    "0",
+                )
+            )
         rows = [
             json.loads(s)
             for s in (self.path / "metrics.jsonl").read_text().splitlines()
         ]
         low = min(rows, key=lambda row: row["loss"])
-        _, state = policy_load(self.path / "min-loss-empty.pt")
+        _, state = policy_load(self.path / "min-loss-straight.pt")
         self.assertEqual(state["steps"], low["steps"])
         self.assertEqual(state["update_loss"], low["loss"])
         _, last = policy_load(self.path / "latest.pt")
@@ -235,10 +229,14 @@ class PPOTests(unittest.TestCase):
             train(self.args("--eval-episodes", "0"))
             train(
                 self.args(
-                    "--resume", str(self.path / "latest.pt"),
-                    "--steps", "16",
-                    "--lr", "0.00006",
-                    "--eval-episodes", "0",
+                    "--resume",
+                    str(self.path / "latest.pt"),
+                    "--steps",
+                    "16",
+                    "--lr",
+                    "0.00006",
+                    "--eval-episodes",
+                    "0",
                 )
             )
         rows = [
@@ -255,22 +253,30 @@ class PPOTests(unittest.TestCase):
         stream = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(stream):
             train(self.args("--progress", "on", "--keep-intermediate", "0"))
-        self.assertIn("PPO empty", stream.getvalue())
+        self.assertIn("PPO straight", stream.getvalue())
         self.assertIn("Validation", stream.getvalue())
         self.assertNotIn("\x1b", (self.path / "train.log").read_text())
         self.assertFalse((self.path / "intermediate").exists())
-        _, state = policy_load(self.path / "final-empty.pt")
+        _, state = policy_load(self.path / "final-straight.pt")
         self.assertEqual((state["stage_end"], state["steps"]), ("steps", 8))
 
     def test_online_student_uses_own_actions_and_frozen_teacher(self):
         from training.trajectories import checkpoint_id
 
         teacher, student = self.path / "teacher.pt", self.path / "student.pt"
-        save(teacher, {"kind": "teacher", "model": Policy().state_dict()})
+        save(
+            teacher,
+            {
+                "action_space": ACTION_SPACE,
+                "kind": "teacher",
+                "model": Policy().state_dict(),
+            },
+        )
         teacher_id = checkpoint_id(teacher)
         save(
             student,
             {
+                "action_space": ACTION_SPACE,
                 "kind": "student",
                 "model": Policy("student").state_dict(),
                 "teacher_sha256": teacher_id,
@@ -297,8 +303,8 @@ class PPOTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             train(self.args("--curriculum", "--stage-budget", "4"))
         _, state = policy_load(self.path / "latest.pt")
-        self.assertEqual((state["stage"], state["steps"]), ("empty", 4))
-        _, final = policy_load(self.path / "final-empty.pt")
+        self.assertEqual((state["stage"], state["steps"]), ("straight", 4))
+        _, final = policy_load(self.path / "final-straight.pt")
         self.assertEqual(final["stage_end"], "budget")
         self.assertIn("needs review", (self.path / "train.log").read_text())
 

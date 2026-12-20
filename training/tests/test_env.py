@@ -4,9 +4,11 @@ from unittest.mock import patch
 
 import numpy as np
 
-from backend.engine import CONTROL_TICKS
+from backend.engine import CONTROL_TICKS, MAX_ACCEL, Engine
 from backend.model import Aircraft, Scene, Waypoint
+from training.adapter import EGO_SIZE
 from training.env import STAGES, Env, step_reward
+from training.problems import builtin
 
 
 def scene(*waypoints):
@@ -19,17 +21,38 @@ def scene(*waypoints):
 
 class TestEnv(unittest.TestCase):
     def test_curriculum_policy_rows_and_clock(self):
-        for stage, n in zip(STAGES, (1, 1, 1, 1, 1, 2, 4, 8), strict=True):
+        self.assertEqual(
+            STAGES,
+            (
+                "straight",
+                "wall",
+                "over_under",
+                "gate_one",
+                "gate_pair",
+                "gate_offset",
+                "bamboo",
+                "container_portal",
+                "gate_forest",
+                "mission",
+            ),
+        )
+        n = 1
+        for stage in STAGES:
             with self.subTest(stage=stage):
                 env = Env(stage, max_steps=1)
                 initial = env.reset(15)
+                self.assertTrue(env.unshielded)
+                self.assertEqual(env.engine.cfg, builtin(stage, 15).scene())
+                self.assertTrue(env.engine.cfg.ceiling.enabled)
                 self.assertEqual(initial["lidar"].shape, (n, 594, 4))
-                self.assertEqual(initial["ego"].shape, (n, 34))
+                self.assertEqual(initial["ego"].shape, (n, EGO_SIZE))
                 self.assertEqual(len(env.ids), n)
-                total = 2 if stage == "scripted" else n
-                goals = {m.waypoints[0].position for m in env.engine.missions}
-                self.assertEqual(len(goals), total)
-                self.assertEqual(initial["neighbors_mask"].sum(), n * (total - 1))
+                self.assertEqual(initial["neighbors_mask"].sum(), 0)
+                if stage == "mission":
+                    self.assertEqual(
+                        [w.kind for w in env.engine.cfg.waypoints],
+                        ["land", "transit", "land"],
+                    )
                 action = np.ones((n, 3))
                 final, reward, terminated, truncated, info = env.step(action)
                 self.assertFalse(terminated)
@@ -40,20 +63,17 @@ class TestEnv(unittest.TestCase):
                 self.assertEqual(info["time"], 0.1)
                 self.assertTrue(info["valid"].all())
                 self.assertFalse(np.array_equal(initial["ego"], final["ego"]))
-                if stage == "scripted":
-                    self.assertGreater(np.linalg.norm(env.engine.vel[1]), 0.0)
                 with self.assertRaises(RuntimeError):
                     env.step(action)
 
     def test_replay_seed_and_independent_caches(self):
-        env = Env("swarm2", delay=1, drop=0.3, blackout=0.2)
+        env = Env("gate_one", delay=1, drop=0.3, blackout=0.2)
 
         def trajectory(seed):
             obs = env.reset(seed)
-            self.assertIsNot(env.adapters[0], env.adapters[1])
             rows = [obs["beacon"]]
             for _ in range(6):
-                obs, *_ = env.step(np.ones((2, 3)))
+                obs, *_ = env.step(np.ones((1, 3)))
                 rows.append(obs["beacon"])
             return np.stack(rows)
 
@@ -78,11 +98,11 @@ class TestEnv(unittest.TestCase):
             b, *_ = second.step([[1, 0, 0]])
 
     def test_onboard_timing_and_network_outages(self):
-        env = Env("swarm2", delay=2)
+        env = Env("gate_one", delay=2)
         obs = env.reset(1)
         np.testing.assert_array_equal(obs["ego"][0, 25:30], [1, 1, 1, 0, 0])
         for _ in range(2):
-            env.step(np.zeros((2, 3)))
+            env.step(np.zeros((1, 3)))
         stamps = env.adapters[0].timestamps
         self.assertEqual(stamps["imu"], (0.2, 0.2))
         for source in ("beacon", "lidar", "neighbors", "radio"):
@@ -95,7 +115,8 @@ class TestEnv(unittest.TestCase):
             for _ in range(31):
                 _, _, term, trunc, info = env.step([[1, 0, 0]])
                 self.assertFalse(term)
-                np.testing.assert_array_equal(info["executed"], np.zeros((1, 3)))
+                self.assertAlmostEqual(np.linalg.norm(info["executed"]), 1, places=5)
+                self.assertFalse(any(info["reason"]))
             self.assertTrue(trunc and info["interrupted"])
             self.assertFalse(info["timeout"])
 
@@ -115,17 +136,6 @@ class TestEnv(unittest.TestCase):
         self.assertFalse(trunc)
         self.assertEqual(passed, 2)
 
-    def test_one_drone_can_finish_before_the_rest(self):
-        env = Env("swarm2")
-        env.reset(12)
-        env.engine.missions[0].waypoints[0] = tuple(env.engine.pos[0])
-        for first in (True, False):
-            _, _, term, trunc, info = env.step(np.zeros((2, 3)))
-            self.assertFalse(term or trunc or info["success"])
-            np.testing.assert_array_equal(info["finished"], [True, False])
-            np.testing.assert_array_equal(info["valid"], [first, True])
-            np.testing.assert_array_equal(info["passed"], [int(first), 0])
-
     def test_automatic_landing_and_relaunch_are_not_outages(self):
         route = scene(Waypoint(kind="land", position=(1, 0, 0), radius=0.6), (2, 0, 2))
         env = Env(scene=route, max_steps=160)
@@ -136,7 +146,12 @@ class TestEnv(unittest.TestCase):
         phases, bonuses = set(), []
         for _ in range(160):
             manual = env.valid[0]
-            _, reward, term, trunc, info = env.step([[1, 0, 0]])
+            # On handback the UAV is still climbing. The test pilot must
+            # counter that velocity with acceleration after automatic takeoff.
+            dz = -0.24 if "takeoff" in phases else 0
+            _, reward, term, trunc, info = env.step([[1, 0, dz]])
+            if not manual:
+                np.testing.assert_array_equal(info["executed"], [[0, 0, 0]])
             phases.add(env.engine.missions[0].phase)
             self.assertEqual(info["valid"][0], manual)
             if info["switched"][0]:
@@ -148,64 +163,88 @@ class TestEnv(unittest.TestCase):
         self.assertTrue({"landed", "takeoff", "complete"} <= phases)
         np.testing.assert_allclose(bonuses, [10, 10], atol=0.02)
 
-    def test_d_preserves_early_stages_and_default_control(self):
-        for stage in STAGES:
-            self.assertFalse(Env(stage).unshielded)
-            self.assertEqual(
-                Env(stage, experiment_d=True).unshielded,
-                stage in ("forest", "scripted", "swarm2", "swarm4", "swarm8"),
-            )
-        from training.safety import enforce
+    def test_all_maps_direct_acceleration_without_safety_or_velocity_tracking(self):
+        with (
+            patch("training.safety.enforce", side_effect=AssertionError),
+            patch("training.safety.nominal_only", side_effect=AssertionError),
+            patch("backend.engine.limit_ascent", side_effect=AssertionError),
+            patch.object(Engine, "guidance", side_effect=AssertionError),
+        ):
+            for stage in STAGES:
+                with self.subTest(stage=stage):
+                    env = Env(stage)
+                    env.reset(5)
+                    p = env.engine.pos.copy()
+                    a = np.array([[1.0, -0.5, 2.0]])
+                    _, _, _, _, info = env.step(a)
+                    np.testing.assert_allclose(info["executed"], a)
+                    np.testing.assert_allclose(info["velocity"], 0.1 * a, atol=1e-7)
+                    np.testing.assert_allclose(env.engine.pos - p, 0.005 * a, atol=1e-7)
+                    self.assertFalse(any(info["reason"]))
+                    env.step([[0.0, 0.0, 0.0]])
+                    np.testing.assert_allclose(env.engine.vel, 0.1 * a, atol=1e-7)
+                    np.testing.assert_allclose(env.engine.pos - p, 0.015 * a, atol=1e-7)
 
-        with patch("training.env.enforce", wraps=enforce) as control:
-            for env in (Env("gate", experiment_d=True), Env("forest")):
+    def test_execution_audit_detects_a_single_modified_tick(self):
+        env = Env()
+        env.reset(1)
+        advance = env.engine.advance
+
+        def altered(*, acceleration):
+            if env.engine.tick == 5:
+                acceleration = 0.5 * acceleration
+            return advance(acceleration=acceleration)
+
+        with patch.object(env.engine, "advance", altered):
+            _, _, _, _, info = env.step([[1, 0, 0]])
+        self.assertEqual(info["applied_ticks"], CONTROL_TICKS)
+        self.assertEqual(info["reason"], ["acceleration_changed"])
+
+    def test_immediate_reversal_no_speed_or_slew_limit(self):
+        env = Env("straight")
+        env.reset(1)
+        for x in [5.5] * 5 + [-5.5]:
+            speed = env.engine.vel[0, 0]
+            action = np.array([[x, 0, 0]]) @ env.states[0].rotation
+            _, _, _, _, info = env.step(action)
+            self.assertAlmostEqual(info["velocity"][0, 0], speed + 0.1 * x, places=5)
+        self.assertGreater(env.engine.vel[0, 0], 2.0)
+        for invalid in ([[5, 5, 0]], [[0, np.nan, 0]], [1, 2, 3]):
+            with self.assertRaises(ValueError):
+                env.step(invalid)
+
+    def test_contacts_really_end_the_episode(self):
+        for stage, kind, a in (
+            ("wall", "obstacle", [[4, 0, 0]]),
+            ("straight", "ceiling", [[0, 0, 5]]),
+            ("straight", "obstacle", [[0, 0, -5]]),
+        ):
+            with self.subTest(stage=stage, kind=kind):
+                env = Env(stage, max_steps=100)
                 env.reset(5)
-                env.step([[1, 0, 0]])
-            self.assertEqual(control.call_count, 2)
-
-    def test_d_real_obstacle_and_peer_collision(self):
-        for stage, kind in (("forest", "obstacle"), ("swarm2", "peer")):
-            env = Env(stage, experiment_d=True, max_steps=100)
-            obs = env.reset(5)
-            for _ in range(100):
-                obs, reward, term, trunc, info = env.step(obs["beacon"][:, :3])
-                np.testing.assert_array_equal(info["command"], info["executed"])
-                self.assertFalse(any(info["reason"]))
-                if term or trunc:
-                    break
-            self.assertTrue(term and info["collided"].all())
-            self.assertFalse(trunc or info["success"])
-            self.assertEqual(info["collision"], kind)
-            np.testing.assert_array_equal(reward, np.full(env.n, -100.0))
-            with self.assertRaises(RuntimeError):
-                env.step(np.zeros((env.n, 3)))
-
-    def test_real_swept_contacts_end_the_episode(self):
-        # Isolate event handling by bypassing only the safety controller.
-        def straight(action, obs, previous):
-            v = 2 * (obs.rotation @ obs.features["beacon"][:3])
-            return v, v, "", np.inf
-
-        with patch("training.env.enforce", straight):
-            for stage, kind in (("pillar", "obstacle"), ("swarm2", "peer")):
-                env = Env(stage, max_steps=80)
-                env.reset(5)
-                for _ in range(80):
-                    _, reward, term, trunc, info = env.step(np.zeros((env.n, 3)))
+                time = 0
+                for _ in range(100):
+                    _, reward, term, trunc, info = env.step(a @ env.states[0].rotation)
+                    if info["applied_ticks"]:
+                        np.testing.assert_allclose(info["executed"], a, atol=1e-5)
+                    self.assertGreater(info["time"], time)
+                    time = info["time"]
                     if term or trunc:
                         break
                 self.assertTrue(term and info["collided"].all())
                 self.assertFalse(trunc or info["success"])
                 self.assertEqual(info["collision"], kind)
-                self.assertTrue((reward < -29).all())
+                np.testing.assert_array_equal(reward, [-100.0])
+                with self.assertRaises(RuntimeError):
+                    env.step(np.zeros((1, 3)))
 
     def test_reward_terms_and_event_precedence(self):
-        before = SimpleNamespace(distance=5, locked=True)
-        after = SimpleNamespace(distance=4, locked=True)
-        vectors = np.array([[0, 0, 0], [2, 0, 0], [1, 0, 0]], dtype=np.float32)
+        before = SimpleNamespace(distance=5, locked=True, kind="transit")
+        after = SimpleNamespace(distance=4, locked=True, kind="transit")
+        vectors = np.array([[0, 0, 0], [2, 0, 0]], dtype=np.float32)
         reward = step_reward(before, after, *vectors, 0.3, 0, False, True)
         self.assertAlmostEqual(
-            float(reward), 2 - 0.01 - 0.05 - 0.005 - 0.0125, places=6
+            float(reward), 2 - 0.01 - 0.05 - 0.02 * (2 / MAX_ACCEL) ** 2, places=6
         )
         after.locked = False
         zeros = np.zeros_like(vectors)
@@ -214,5 +253,5 @@ class TestEnv(unittest.TestCase):
         )
         after.locked = True
         self.assertAlmostEqual(
-            step_reward(before, after, *zeros, np.inf, 1, True, True), -30.01, places=5
+            step_reward(before, after, *zeros, np.inf, 1, True, True), -100, places=5
         )

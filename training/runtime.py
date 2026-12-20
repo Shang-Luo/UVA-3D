@@ -44,9 +44,7 @@ def save_intermediate(directory, state, keep):
     folder = Path(directory) / "intermediate"
     step = state["steps"]
     files = {
-        int(p.stem[5:]): p
-        for p in folder.glob("step-*.pt")
-        if p.stem[5:].isdigit()
+        int(p.stem[5:]): p for p in folder.glob("step-*.pt") if p.stem[5:].isdigit()
     }
     target = folder / f"step-{step:09d}.pt"
     save(target, state)
@@ -54,17 +52,24 @@ def save_intermediate(directory, state, keep):
     steps = sorted(files)
     while len(steps) > keep:
         # Preserve both ends if possible. For a single slot keep the latest.
-        i = 0 if keep == 1 else min(
-            range(1, len(steps) - 1),
-            key=lambda j: steps[j + 1] - steps[j - 1],
+        i = (
+            0
+            if keep == 1
+            else min(
+                range(1, len(steps) - 1),
+                key=lambda j: steps[j + 1] - steps[j - 1],
+            )
         )
         files[steps.pop(i)].unlink()
 
 
 def policy_load(path, device="cpu"):
+    from .adapter import ACTION_SPACE
     from .model import Policy
 
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    if checkpoint.get("action_space") != ACTION_SPACE:
+        raise ValueError("需要加速度版检查点，旧速度模型不可用于续训或评测")
     policy = Policy(checkpoint["kind"])
     policy.load_state_dict(checkpoint["model"])
     return policy.to(device).eval(), checkpoint

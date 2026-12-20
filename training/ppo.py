@@ -11,9 +11,9 @@ import torch
 from torch.nn.utils import clip_grad_norm_
 from tqdm import tqdm
 
-from .adapter import OBS_KEYS
+from .adapter import ACTION_SPACE, OBS_KEYS
 from .curriculum import STAGES
-from .env import D_STAGES
+from .env import COLLISION_REWARD
 from .losses import DistillLoss, advantages, ppo_loss, risk_targets
 from .model import Policy, distribution, project
 from .runtime import Logger, configure, policy_load, save, save_intermediate, tensor_obs
@@ -81,9 +81,9 @@ class Rollout:
                 endpoints.append((ids, t, last["value"][:, 0].cpu()))
             old.update(
                 reward=reward,
-                # Stop return & risk propagation for a finished aircraft even if
-                # its peers have not reached their last waypoint yet.
-                term=term | np.concatenate([i["finished"] for i in infos]),
+                term=term,
+                intervention=np.array([any(i["reason"]) for i in infos]),
+                acceleration=np.concatenate([i["executed"] for i in infos]),
                 trunc=trunc,
                 valid=np.concatenate([i["valid"] for i in infos]),
                 hit=np.concatenate([i["collided"] for i in infos]),
@@ -103,8 +103,10 @@ class Rollout:
         following = torch.cat([buffer["value"][:, 1:], last["value"].cpu()], 1)
         for ids, t, values in endpoints:
             following[ids, t] = values
+        # Keep the critic target near unit scale despite the -100 crash cost.
+        # Raw rewards remain available for logging and trajectory comparisons.
         adv, buffer["returns"] = advantages(
-            buffer["reward"],
+            buffer["reward"] / abs(COLLISION_REWARD),
             buffer["value"],
             following,
             buffer["term"],
@@ -260,8 +262,9 @@ class Progress:
         if progress.steps >= args.steps:
             raise ValueError("--steps must exceed the saved step count")
         keys = ("eval_seed", "eval_episodes", "max_steps", "delay", "drop", "blackout")
-        changed = args.experiment_d != state["args"].get("experiment_d", False)
-        if changed or any(getattr(args, k) != state["args"][k] for k in keys):
+        if progress.stage not in STAGES:
+            raise ValueError("不支持的课程阶段")
+        if any(getattr(args, k) != state["args"][k] for k in keys):
             # A new benchmark cannot form a consecutive pair with the old one.
             progress.consecutive, progress.best = 0, None
             progress.lowest_loss = None
@@ -284,7 +287,8 @@ class Progress:
         row = dict(
             steps=self.steps,
             stage=self.stage,
-            unshielded=args.experiment_d and self.stage in D_STAGES,
+            unshielded=True,
+            action_space=ACTION_SPACE,
             seconds=perf_counter() - started,
             **metrics,
         )
@@ -349,6 +353,12 @@ def run_update(collector, opt, objective, args, progress, log):
             lr=lr,
             distill_weight=coeff,
             **stats,
+            action_space=ACTION_SPACE,
+            interventions=int(data["intervention"].sum()),
+            mean_accel_mps2=float(
+                data["acceleration"].norm(dim=-1).sum()
+                / data["valid"].sum().clamp_min(1)
+            ),
             reward=float(data["reward"].mean()),
             episodes=len(episodes),
             successes=sum(ep["success"] for ep in episodes),
@@ -380,17 +390,27 @@ def train(args):
     policy, opt, teacher, objective, teacher_id, state = learner(args, device)
     progress = Progress.restore(args, state)
     settings = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
-    settings.update(kind=policy.kind, device=str(device), stage=progress.stage)
+    settings.update(
+        kind=policy.kind,
+        device=str(device),
+        stage=progress.stage,
+        action_space=ACTION_SPACE,
+        unshielded=True,
+        stages=STAGES,
+    )
     faults = {"delay": args.delay, "drop": args.drop, "blackout": args.blackout}
     batch = args.envs * args.rollout
     remaining = (args.steps - progress.steps + batch - 1) // batch
-    with Logger(args.out) as log, tqdm(
-        total=progress.steps + remaining * batch,
-        initial=progress.steps,
-        unit="step",
-        dynamic_ncols=True,
-        disable=not show_progress(args),
-    ) as bar:
+    with (
+        Logger(args.out) as log,
+        tqdm(
+            total=progress.steps + remaining * batch,
+            initial=progress.steps,
+            unit="step",
+            dynamic_ncols=True,
+            disable=not show_progress(args),
+        ) as bar,
+    ):
         log.message(json.dumps(settings, ensure_ascii=False))
         (args.out / "config.json").write_text(
             json.dumps(settings, indent=2), encoding="utf8"
@@ -398,8 +418,9 @@ def train(args):
         while progress.steps < args.steps:
             bar.set_description(f"PPO {progress.stage}")
             config = dict(
-                stage=progress.stage, max_steps=args.max_steps,
-                experiment_d=args.experiment_d, **faults,
+                stage=progress.stage,
+                max_steps=args.max_steps,
+                **faults,
             )
             if args.curriculum and progress.stage_steps >= args.stage_budget:
                 log.message(
@@ -431,6 +452,7 @@ def train(args):
                         )
                         passed = args.curriculum and progress.consecutive >= 2
                     state = dict(
+                        action_space=ACTION_SPACE,
                         kind=policy.kind,
                         model=policy.state_dict(),
                         optimizer=opt.state_dict(),
@@ -468,7 +490,9 @@ def train(args):
                     complete = passed and progress.stage == STAGES[-1]
                     if passed and not complete:
                         progress.advance(args.eval_every)
-                        state.update(**asdict(progress), risk_ok=False, update_loss=None)
+                        state.update(
+                            **asdict(progress), risk_ok=False, update_loss=None
+                        )
                         log.message(
                             f"Advancing to {progress.stage} at step {progress.steps}"
                         )

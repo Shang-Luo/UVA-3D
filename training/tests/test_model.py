@@ -7,6 +7,7 @@ import torch
 from torch.distributions import kl_divergence
 from torch.testing import assert_close
 
+from training.adapter import EGO_SIZE
 from training.losses import DistillLoss, advantages, ppo_loss, risk_targets
 from training.model import Policy, distribution, project
 
@@ -24,7 +25,7 @@ def observations():
         "lidar_mask": torch.rand(2, 4, 594) < 0.03,
         "neighbors": torch.randn(2, 4, 16, 8),
         "neighbors_mask": torch.rand(2, 4, 16) < 0.3,
-        "ego": torch.randn(2, 4, 34),
+        "ego": torch.randn(2, 4, EGO_SIZE),
         "beacon": torch.randn(2, 4, 8),
     }
 
@@ -37,12 +38,13 @@ class PolicyTests(unittest.TestCase):
                 model = Policy(kind)
                 out = model(obs)
                 self.assertEqual(out["mu"].shape, (2, 4, 3))
+                assert_close(out["acceleration"], project(out["mu"]))
                 for key in ["value", "risk_logit"]:
                     self.assertEqual(out[key].shape, (2, 4))
                 for key in ["z_lidar", "h_seq"]:
                     self.assertEqual(out[key].shape, (2, 4, width))
                 self.assertEqual(out["h_next"].shape, (1, 2, width))
-                assert_close(out["log_std"], torch.full((2, 4, 3), -0.7))
+                assert_close(out["log_std"], torch.full((2, 4, 3), -1.5))
                 with torch.no_grad():
                     model.log_std.copy_(torch.tensor([-6.0, -1.0, 2.0]))
                 assert_close(
@@ -94,9 +96,10 @@ class PolicyTests(unittest.TestCase):
     def test_projection(self):
         u = torch.tensor([[10.0, -10.0, 10.0], [0.0, 0.2, -0.4]])
         action = project(u)
-        root = math.sqrt(0.5)
-        assert_close(action[0], torch.tensor([root, -root, 1.0]))
-        assert_close(action[1], u[1].tanh())
+        assert_close(action, 5.5 * u / torch.sqrt(1 + u.square().sum(-1, keepdim=True)))
+        self.assertTrue((action.norm(dim=-1) <= 5.5).all())
+        assert_close(project(torch.zeros(3)), torch.zeros(3))
+        self.assertGreater(float(action[0, 0]), 1.0)
 
 
 class LossTests(unittest.TestCase):

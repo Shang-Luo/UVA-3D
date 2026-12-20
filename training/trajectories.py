@@ -10,12 +10,12 @@ from time import monotonic
 import numpy as np
 import torch
 
+from .adapter import ACTION_SPACE
 from .env import Env
-from .model import project
 from .runtime import Logger, configure, policy_load, tensor_obs
 
 LABELS = ("mu", "log_std", "value", "risk_logit", "z_lidar", "h_seq")
-SCHEMA = 1
+SCHEMA = 2
 
 
 def checkpoint_id(path):
@@ -55,7 +55,7 @@ def _sample(task, teacher, student, device):
             h_student = actor["h_next"]
 
         # The student's actual command history is in both policies' next obs.
-        action = project(actor["mu"][:, 0]).cpu().numpy()
+        action = actor["acceleration"][:, 0].cpu().numpy()
         obs, _, terminated, truncated, info = env.step(action)
         for key in LABELS:
             frame[key] = labels[key][:, 0].cpu().numpy().reshape(n, -1)
@@ -94,7 +94,6 @@ def _sample(task, teacher, student, device):
         "interrupted": bool(info["interrupted"]),
         "timeout": bool(info["timeout"]),
         "interventions": int(np.count_nonzero(arrays["reason"] != "")),
-        "emergency_brake": bool((arrays["reason"] == "emergency_brake").any()),
         "lost_lock": bool(((arrays["beacon"][..., 6] == 0) & arrays["valid"]).any()),
     }
 
@@ -143,10 +142,11 @@ def collect(args, directory, seed, student_path=None):
         "student_sha256": checkpoint_id(student_path) if student_path else None,
         "risk_ok": bool(state.get("risk_ok", False)),
         "features": "body FLU",
-        "normalization_version": 1,
+        "normalization_version": 2,
         "time": "simulation seconds before action; switched and done after action",
         "lidar_range_m": 60,
-        "velocity": "previous,command,executed ENU m/s; action normalized FLU",
+        "action_space": ACTION_SPACE,
+        "acceleration": "previous,command,executed ENU m/s²; action FLU m/s²",
         "simulation": {
             "max_steps": args.max_steps,
             "delay": args.delay,
@@ -194,7 +194,6 @@ def collect(args, directory, seed, student_path=None):
                 "1000 episodes": len(records) >= 1000,
                 "success": any(r["success"] for r in records),
                 "failure": any(not r["success"] for r in records),
-                "emergency brake": any(r["emergency_brake"] for r in records),
                 "loss of lock": any(r["lost_lock"] for r in records),
             }
             missing = [name for name, ok in coverage.items() if not ok]
@@ -209,7 +208,11 @@ def collect(args, directory, seed, student_path=None):
 
 def dataset(directory):
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    if manifest["schema_version"] != SCHEMA or manifest["student_sha256"] is not None:
+    if (
+        manifest["schema_version"] != SCHEMA
+        or manifest.get("action_space") != ACTION_SPACE
+        or manifest["student_sha256"] is not None
+    ):
         raise ValueError("Expected offline teacher trajectories of the current schema")
     train, validation = [], []
     for row in manifest["episodes"]:

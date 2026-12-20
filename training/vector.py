@@ -5,6 +5,8 @@ from multiprocessing import get_context
 
 import numpy as np
 
+from .adapter import ACTION_SPACE
+
 
 def stack(items):
     return {key: np.concatenate([item[key] for item in items]) for key in items[0]}
@@ -35,10 +37,12 @@ class _Slot:
         self.length = 0
         self.total = 0.0
         self.interventions = 0
-        self.stops = self.brakes = self.passed = 0
+        self.stops = self.passed = 0
         if self.render:
             self.trace = {
                 "stage": self.env.stage,
+                "action_space": ACTION_SPACE,
+                "valid": [],
                 "seed": self.current,
                 "routes": [
                     [w.model_dump(mode="json") for w in m.waypoints]
@@ -57,14 +61,14 @@ class _Slot:
         self.total += float(rewards.sum())
         self.length += 1
         self.interventions += sum(bool(s) for s in info["reason"])
-        self.brakes += info["reason"].count("emergency_brake")
         self.passed += int(info["passed"].sum())
         self.stops += int(
             np.count_nonzero(
-                info["valid"] & (np.square(info["command"]).sum(-1) < 0.05**2)
+                info["valid"] & (np.square(info["velocity"]).sum(-1) < 0.05**2)
             )
         )
         if self.render:
+            self.trace["valid"].append(info["valid"].tolist())
             self.trace["positions"].append(self.positions())
             self.trace["times"].append(float(info["time"]))
             self.trace["reason"].append(info["reason"])
@@ -79,8 +83,7 @@ class _Slot:
                 "reward": self.total,
                 "passed": self.passed,
                 "interventions": self.interventions,
-                "emergency_brakes": self.brakes,
-                "slow_commands": self.stops,
+                "slow_steps": self.stops,
                 "blocked": bool(info["blocked"]),
                 "success": bool(info["success"]),
                 "collision": info["collision"],

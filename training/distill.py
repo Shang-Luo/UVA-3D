@@ -9,7 +9,7 @@ from time import monotonic
 import numpy as np
 import torch
 
-from .adapter import OBS_KEYS
+from .adapter import ACTION_SPACE, OBS_KEYS
 from .env import STAGES
 from .losses import DistillLoss
 from .model import Policy
@@ -176,6 +176,7 @@ def fit(args):
                 )
                 checkpoint = {
                     "kind": "student",
+                    "action_space": ACTION_SPACE,
                     "model": student.state_dict(),
                     "projections": objective.state_dict(),
                     "policy_only": args.policy_only,
@@ -227,9 +228,7 @@ def parse_args(argv=None):
                 "--stage",
                 nargs="+",
                 choices=STAGES,
-                default=["gate", "scripted", "swarm2"]
-                if mode == "loop"
-                else list(STAGES[:5]),
+                default=list(STAGES),
             )
             q.add_argument(
                 "--episodes", type=int, default=100 if mode == "loop" else 1000

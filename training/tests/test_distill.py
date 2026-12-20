@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from training.adapter import OBS_KEYS
+from training.adapter import ACTION_SPACE, OBS_KEYS
 from training.distill import main
 from training.model import Policy, project
 from training.runtime import configure, policy_load, save, tensor_obs
@@ -29,7 +29,12 @@ class DistillTest(unittest.TestCase):
         self.loop = self.root / "loop"
         save(
             self.teacher,
-            {"model": Policy().state_dict(), "kind": "teacher", "risk_ok": False},
+            {
+                "model": Policy().state_dict(),
+                "kind": "teacher",
+                "action_space": ACTION_SPACE,
+                "risk_ok": False,
+            },
         )
 
     def cli(self, mode, *options):
@@ -44,7 +49,7 @@ class DistillTest(unittest.TestCase):
             "--episodes",
             3,
             "--stage",
-            "swarm2",
+            "gate_pair",
             "--max-steps",
             5,
         )
@@ -53,7 +58,7 @@ class DistillTest(unittest.TestCase):
         self.assertEqual(len(held_out), 1)
         self.assertEqual(meta["teacher_sha256"], checkpoint_id(self.teacher))
         with np.load(held_out[0], allow_pickle=False) as shard:
-            self.assertEqual(shard["lidar"].shape, (2, 5, 594, 4))
+            self.assertEqual(shard["lidar"].shape, (1, 5, 594, 4))
             self.assertEqual(shard["reset"].dtype, np.bool_)
             self.assertTrue(shard["reset"][:, 0].all())
             self.assertFalse(shard["reset"][:, 1:].any())
@@ -66,7 +71,7 @@ class DistillTest(unittest.TestCase):
         fit_opts = ("--seq-len", 2, "--batch-size", 2)
         self.cli("fit", "--out", self.student, "--epochs", 1, *fit_opts)
         row = json.loads((self.student / "metrics.jsonl").read_text())
-        self.assertEqual((row["steps"], row["val_steps"]), (20, 10))
+        self.assertEqual((row["steps"], row["val_steps"]), (10, 5))
         self.assertEqual(row["risk"], 0.0)
         self.assertTrue(np.isfinite(row["loss"]))
         # Validate truncation keeps exactly the same history as a full forward pass.
@@ -106,7 +111,7 @@ class DistillTest(unittest.TestCase):
         records = (self.loop / "metrics.jsonl").read_text().splitlines()
         self.assertEqual(len(records), 2)
         self.assertGreater(json.loads(records[0])["steps"], 4)
-        self.assertEqual(json.loads(records[0])["val_steps"], 10)
+        self.assertEqual(json.loads(records[0])["val_steps"], 5)
         frozen, _ = policy_load(self.teacher)
         episode = next((self.loop / "round-01").glob("*.npz"))
         with torch.no_grad(), np.load(episode, allow_pickle=False) as shard:

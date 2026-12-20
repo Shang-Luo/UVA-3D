@@ -197,20 +197,34 @@ class Engine:
             return desired
         return np.zeros_like(self.pos)
 
-    def advance(self):
+    def advance(self, *, acceleration=None):
+        """Advance one physics tick. Training can apply net ENU acceleration
+        directly during manual flight. The public velocity API is unchanged.
+        """
         if self.contact or self.blocked or self.finished:
             return False
-        desired = self.guidance()
         if self.cfg.algorithm == "custom" and self.tick % CONTROL_TICKS == 0:
             # Bound sampling history even when automatic flight skips callbacks.
             self.history = [{} for _ in self.cfg.drones]
-        # Velocity-controlled point dynamics with acceleration and attitude limits.
-        acc = limited((desired - self.vel) * 4.0, MAX_ACCEL)
-        if self.cfg.ceiling.enabled:
-            limit_ascent(acc, self.vel[:, 2], self.cfg.ceiling.height - self.pos[:, 2])
+        if acceleration is not None:
+            if not self.need_control or len(self.missions) != 1 or not self.missions[0].manual:
+                raise ValueError("加速度输入只适用于单机自主飞行阶段")
+            acc = np.asarray(acceleration, dtype=float)
+            if acc.shape != self.vel.shape or not np.linalg.norm(acc) <= MAX_ACCEL + 1e-5:
+                raise ValueError("加速度必须为 [1, 3] 且模长不超过 5.5 m/s²")
+        else:
+            desired = self.guidance()
+            acc = limited((desired - self.vel) * 4.0, MAX_ACCEL)
+            if self.cfg.ceiling.enabled:
+                limit_ascent(acc, self.vel[:, 2], self.cfg.ceiling.height - self.pos[:, 2])
         vel = self.vel + acc * DT
         pos = self.pos + (vel + self.vel) * (0.5 * DT)
-        if self.cfg.ceiling.enabled:
+        if self.cfg.ceiling.enabled and acceleration is not None:
+            # Hard terminal constraint. No pre-emptive braking or altitude clamp.
+            if pos[0, 2] > self.cfg.ceiling.height:
+                self.contact = self.world.ids[0], "禁飞高度"
+                return False
+        elif self.cfg.ceiling.enabled:
             # Bound floating-point drift at the plane.
             np.minimum(pos[:, 2], self.cfg.ceiling.height, out=pos[:, 2])
         yaw = self.rpy[:, 2]

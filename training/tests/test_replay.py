@@ -60,7 +60,7 @@ class ReplayTests(unittest.TestCase):
 
     def test_evaluation_cli_preserves_labels_as_inert_json(self):
         self.trace.update(
-            stage="scripted",
+            stage="mission",
             times=[0.0, 0.085],
             routes=[[{"position": [2, 0, 0], "kind": "land", "radius": 0.5}]],
             reason=[["</script><script>alert(1)</script>"]],

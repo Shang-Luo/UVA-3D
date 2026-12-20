@@ -87,7 +87,7 @@ class DistillLoss(nn.Module):
         self.temporal_proj = nn.Linear(64, 128, bias=False)
 
     def forward(self, student, teacher, valid, lidar_valid):
-        """Match KL(teacher || student) on Gaussian actions, before safety."""
+        """Match KL(teacher || student) on Gaussian actions, before projection."""
         mu_s, log_s = student["mu"], student["log_std"]
         mu_t, log_t = teacher["mu"].detach(), teacher["log_std"].detach()
         kl_axes = (
@@ -101,9 +101,9 @@ class DistillLoss(nn.Module):
             )
         )
         kl = _mean(kl_axes.sum(-1), valid)
-        velocity = lidar = temporal = risk = value = kl.new_zeros(())
+        acceleration = lidar = temporal = risk = value = kl.new_zeros(())
         if not self.policy_only:
-            velocity = _mean(
+            acceleration = _mean(
                 F.smooth_l1_loss(project(mu_s), project(mu_t), reduction="none").mean(
                     -1
                 ),
@@ -140,12 +140,12 @@ class DistillLoss(nn.Module):
                 value = _mean((student["value"] - target).square(), valid)
         return {
             "loss": kl
-            + 0.5 * velocity
+            + 0.5 * acceleration
             + 0.1 * (lidar + temporal)
             + self.risk_weight * risk
             + self.value_weight * value,
             "kl": kl,
-            "velocity": velocity,
+            "acceleration": acceleration,
             "lidar": lidar,
             "temporal": temporal,
             "risk": risk,

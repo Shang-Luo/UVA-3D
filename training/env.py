@@ -1,4 +1,4 @@
-"""Headless 10 Hz control over the unchanged 200 Hz FastAPI simulator core.
+"""Headless 10 Hz control with direct acceleration on the 200 Hz physics core.
 
 No server, WebSocket, renderer or ML runtime is needed here. Actors only see the
 batched features computed from Engine.control_state(). The mission and contact
@@ -10,52 +10,45 @@ from collections import deque
 
 import numpy as np
 
-from backend.engine import CONTROL_TICKS, Command
+from backend.engine import CONTROL_TICKS, MAX_ACCEL
 from backend.model import HZ, Scene
 
 from .adapter import Adapter, Observation
 from .curriculum import STAGES, make_engine
-from .safety import MAX_XY, MAX_Z, enforce, nominal_only
 
-SPEED = np.array([MAX_XY, MAX_XY, MAX_Z], dtype=np.float32)
 NETWORK = ("lidar", "neighbors", "radio")
-D_STAGES = STAGES[STAGES.index("forest"):]
-D_COLLISION_REWARD = -100.0
+COLLISION_REWARD = -100.0
+
+
+def goal_distance(state: Observation):
+    # The platform takes over inside a landing disk at *any* altitude.
+    # Reward horizontal approach, not a dive into the ground.
+    if state.kind == "land":
+        direction = state.rotation @ state.features["beacon"][:3]
+        return state.distance * math.hypot(*direction[:2])
+    return state.distance
 
 
 def step_reward(
-    before: Observation,
-    after: Observation,
-    previous,
-    command,
-    executed,
-    clearance,
-    passed: int,
-    collision: bool,
-    manual: bool,
-    *,
-    unshielded: bool = False,
-) -> float:
-    """No progress across missing beacons or a goal change, even of the same kind."""
-    if collision and unshielded:
-        # The terminal cost replaces every other term, including waypoint bonuses.
-        return D_COLLISION_REWARD
-    reward = -30.0 if collision else 10.0 * passed
+    before, after, previous, acceleration, clearance, passed, collision, manual
+):
+    """Reward progress within one beacon only. Costs never change the action."""
+    if collision:
+        return COLLISION_REWARD
+    reward = 10.0 * passed
     if not manual:
-        # Still deliver a platform-confirmed landing bonus or collision penalty.
         return reward
     reward -= 0.01
-    if not passed and before.locked and after.locked:
-        reward += 2 * (before.distance - after.distance)
+    if not passed and before.locked and after.locked and before.kind == after.kind:
+        reward += 2 * (goal_distance(before) - goal_distance(after))
     if math.isfinite(clearance):
         reward -= 0.2 * min(1.0, max(0.0, (0.6 - clearance) / 0.6)) ** 2
-    change = (executed - previous) / SPEED
-    correction = (command - executed) / SPEED
-    return reward - 0.02 * (change @ change) - 0.05 * (correction @ correction)
+    change = (acceleration - previous) / MAX_ACCEL
+    return reward - 0.02 * (change @ change)
 
 
 class Env:
-    """One episode at a time. Axes are [policy drone, ...], excluding scripted peers.
+    """One single-aircraft episode. Inputs are FLU net acceleration in m/s².
 
     Delay (integer control frames) and drop probability apply to the 10 Hz
     LiDAR, peer, radio and beacon packet per drone. High-rate onboard measurements
@@ -64,14 +57,13 @@ class Env:
 
     def __init__(
         self,
-        stage="empty",
+        stage=STAGES[0],
         max_steps=600,
         delay=0,
         drop=0.0,
         blackout=0.0,
         *,
         scene: Scene | None = None,
-        experiment_d=False,
     ):
         if stage not in STAGES:
             raise ValueError(f"未知课程 {stage!r}")
@@ -82,7 +74,7 @@ class Env:
         if not (0 <= drop <= 1 and 0 <= blackout <= 1):
             raise ValueError("drop 和 blackout 必须是 0 到 1 的概率")
         self.stage, self.scene, self.max_steps = stage, scene, max_steps
-        self.unshielded = experiment_d and stage in D_STAGES
+        self.unshielded = True
         self.delay, self.drop, self.blackout = delay, drop, blackout
         self._finished = True
 
@@ -92,11 +84,7 @@ class Env:
 
     def reset(self, seed: int):
         self.engine = make_engine(self.stage, seed, self.scene)
-        self.ids = tuple(
-            self.engine.world.ids[:1]
-            if self.stage == "scripted"
-            else self.engine.world.ids
-        )
+        self.ids = tuple(self.engine.world.ids)
         self.n = len(self.ids)
         self.steps = 0
         self._finished = False
@@ -139,8 +127,6 @@ class Env:
 
     def _observe(self, switched):
         drones = self.engine.control_state()["drones"]
-        if self.stage == "scripted":
-            self._peer = drones[-1]
         self.states = [
             adapter.observe(
                 self._deliver(i, drones[i], switched[i]),
@@ -155,18 +141,6 @@ class Env:
             for k in self.states[0].features
         }
 
-    def _dispatch(self, executed):
-        if not self.engine.need_control:
-            return
-        commands = {name: Command(velocity=v) for name, v in zip(self.ids, executed)}
-        if self.stage == "scripted" and self._peer["beacon"] is not None:
-            # A non-cooperative peer follows its own ENU beacon at up to 1.75 m/s.
-            r = np.asarray(self._peer["beacon"]["relative"])
-            commands[self._peer["id"]] = Command(
-                velocity=r * min(1, 1.75 / max(np.linalg.norm(r), 1e-6))
-            )
-        self.engine.control(commands)
-
     def _progress(self):
         # Finite, non-looping routes. Last waypoint sets done instead of advancing
         # target. Counting index differences also catches multiple sub-tick events.
@@ -178,39 +152,50 @@ class Env:
         if self._finished:
             raise RuntimeError("开始下一回合前请调用 reset(seed)")
         actions = np.asarray(actions, dtype=np.float32)
-        if actions.shape != (self.n, 3) or not np.isfinite(actions).all():
-            raise ValueError(f"速度动作必须为 [{self.n}, 3] 有限数数组")
+        if (
+            actions.shape != (1, 3)
+            or not np.isfinite(actions).all()
+            or np.linalg.norm(actions) > MAX_ACCEL + 1e-5
+        ):
+            raise ValueError("动作必须为 [1, 3] 有限加速度，模长不超过 5.5 m/s²")
 
         engine, valid, before = self.engine, self.valid, self.states
         old_progress, previous = self._progress(), self.previous
-        command, executed = np.zeros_like(previous), np.zeros_like(previous)
-        reasons = [""] * self.n
+        command = np.zeros_like(previous)
         clearance = np.full(self.n, np.inf, dtype=np.float32)
-        control = nominal_only if self.unshielded else enforce
-        for i in range(self.n):
-            if valid[i]:
-                command[i], executed[i], reasons[i], clearance[i] = control(
-                    actions[i], before[i], previous[i]
-                )
-            else:
-                # Automatic descent, touchdown and lift-off are platform commands.
-                command[i] = executed[i] = engine.missions[i].velocity
-        self._dispatch(executed)
+        if valid[0]:
+            # Sample the sensor-derived rotation once per decision. Neither
+            # obstacles nor the target distance can modify this vector.
+            command[0] = before[0].rotation @ actions[0]
+            if len(before[0].points):
+                clearance[0] = np.linalg.norm(before[0].points, axis=1).min()
+        executed = np.zeros_like(command)
+        changed = False
+        applied_ticks = 0
         for _ in range(CONTROL_TICKS):
-            if not engine.advance():
+            # Landing may begin between two decisions. Only the existing
+            # landing / takeoff state machine owns those non-policy ticks.
+            direct = command if engine.missions[0].manual and valid[0] else None
+            if not engine.advance(acceleration=direct):
                 break
+            if direct is not None:
+                # Audit actual physics input on every committed manual tick.
+                # A collision can reject the very first tick of a command.
+                executed[:] = engine.acc
+                applied_ticks += 1
+                changed |= not np.array_equal(executed, command)
         self.steps += 1
 
         passed = self._progress() - old_progress
         switched = passed > 0
         self.valid = self._manual()
         self.previous = executed.copy()
-        self.previous[switched] = 0  # Engine cancels the previous beacon's command.
+        self.previous[~self.valid] = 0
         obs = self._observe(switched | (self.valid & ~valid))
 
         collision = ""
         if engine.contact:
-            collision = "peer" if engine.contact[1] in engine.world.ids else "obstacle"
+            collision = "ceiling" if engine.contact[1] == "禁飞高度" else "obstacle"
         finished = np.array([m.done for m in engine.missions[: self.n]], dtype=bool)
         success = not collision and bool(finished.all())
         terminated = bool(collision or success or engine.blocked)
@@ -228,12 +213,10 @@ class Env:
                     self.states[i],
                     previous[i],
                     command[i],
-                    executed[i],
                     clearance[i],
                     int(passed[i]),
                     bool(collision),
                     valid[i],
-                    unshielded=self.unshielded,
                 )
                 for i in range(self.n)
             ],
@@ -247,13 +230,15 @@ class Env:
             "blocked": engine.blocked,
             "interrupted": interrupted,
             "timeout": timeout,
-            "time": self.time,
+            "time": self.time + (1 / HZ if collision else 0),
             "passed": passed,
             "switched": switched,
             "valid": valid,
             "command": command,
             "executed": executed,
-            "reason": reasons,
+            "applied_ticks": applied_ticks,
+            "velocity": engine.vel.copy(),
+            "reason": ["acceleration_changed" if changed else ""],
             "clearance": clearance,
         }
         return obs, rewards, terminated, truncated, info

@@ -42,6 +42,8 @@ def save_replay(trace: dict, path: Path):
         k: trace[k]
         for k in (
             "stage",
+            "action_space",
+            "valid",
             "success",
             "collision",
             "reason",
@@ -52,6 +54,7 @@ def save_replay(trace: dict, path: Path):
         if k in trace
     }
     data.update(
+        title=(scene.get("problem") or {}).get("title"),
         positions=p.tolist(),
         times=times.tolist(),
         names=[d["id"] for d in scene.get("drones", [])],
@@ -122,9 +125,7 @@ button,select{padding:5px 9px}#play{min-width:60px}}
 'use strict';
 const el=id=>document.getElementById(id), data=JSON.parse(el('trace').textContent);
 const {positions:P,times,routes,obstacles}=data, last=P.length-1;
-const stages={empty:'空场',pillar:'单柱',gate:'窄门',forest:'竹林',scripted:'脚本交汇',
-  swarm2:'双机交汇',swarm4:'四机交汇',swarm8:'八机交汇'};
-const reasons={emergency_brake:'紧急制动',coverage:'感知覆盖不足',
+const reasons={acceleration_changed:'物理加速度不一致', emergency_brake:'紧急制动',coverage:'感知覆盖不足',
   scaled_0:'停车','scaled_0.25':'限速至 25%','scaled_0.5':'限速至 50%','scaled_0.75':'限速至 75%'};
 const colors=['#58e2c2','#ffc169','#61afff','#fe8398','#c790ff','#c0eb7c','#71d3f5','#fca271'];
 const axis=el('axis'), seek=el('seek'), play=el('play');
@@ -134,7 +135,7 @@ const labels=P[0].map((_,i)=>{
   el('fleet').append(span);
   return span;
 });
-el('stage').textContent=(stages[data.stage]||data.stage||'训练回合')+' · '+labels.length+' 架';
+el('stage').textContent=(data.title||data.stage||'训练回合')+' · '+labels.length+' 架';
 el('result').textContent=data.collision?(data.collision==='peer'?'机间碰撞':'环境碰撞'):
   data.success?'任务完成':data.timeout?'超时':data.interrupted?'信标中断':data.success===false?'未完成':'';
 if(data.success===false||data.collision||data.interrupted||data.timeout)el('result').style.color='#f9ab86';
@@ -230,8 +231,8 @@ function show(n){
   el('clock').textContent=times[frame].toFixed(2)+' / '+times[last].toFixed(2)+' s';
   labels.forEach((label,i)=>{
     const reason=data.reason?.[frame-1]?.[i], cmd=data.executed?.[frame-1]?.[i];
-    label.textContent=(i+1)+' · '+(data.names[i]||'无人机')+(data.stage==='scripted'&&i?'（脚本）':'')+
-      '　高度 '+P[frame][i][2].toFixed(2)+' m'+(cmd?'　指令 '+Math.hypot(...cmd).toFixed(2)+' m/s':'')+
+    label.textContent=(i+1)+' · '+(data.names[i]||'无人机')+
+      '　高度 '+P[frame][i][2].toFixed(2)+' m'+(data.valid?.[frame-1]?.[i]===false?'　自动起降':cmd?'　指令 '+Math.hypot(...cmd).toFixed(2)+(data.action_space?' m/s²':' m/s'):'')+
       (reason?'　'+(reasons[reason]||reason):'');
   });
 }

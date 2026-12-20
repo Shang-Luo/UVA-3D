@@ -8,7 +8,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from backend.engine import CONTROL_TICKS, Command, Engine
 from backend.model import HZ, Aircraft, Scene
-from training.adapter import Adapter
+from training.adapter import EGO_SIZE, Adapter
 
 ZERO = (0.0, 0.0, 0.0)
 
@@ -46,7 +46,9 @@ class AdapterTests(unittest.TestCase):
             obs = adapter.observe(packet, t, last)
             # Simulator truth is used only by these assertions.
             assert_allclose(obs.rotation, e.rot[0], atol=1e-6)
-            assert_allclose(obs.features["ego"][22:25], last @ e.rot[0] / 3, atol=1e-6)
+            assert_allclose(
+                obs.features["ego"][22:25], last @ e.rot[0] / 5.5, atol=1e-6
+            )
             assert_array_equal(obs.features["ego"][25:30], np.ones(5))
             self.assertTrue(obs.locked)
             self.assertEqual(obs.vertical_reliable, i != 0)
@@ -79,7 +81,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(first.distance, obs.distance)
         assert_allclose(first.features["beacon"][:3], (1, 0, 0))
         assert_allclose(obs.features["beacon"][:3], (0, -1, 0), atol=1e-6)
-        assert_allclose(obs.features["ego"][22:25], (0, -1 / 3, 0), atol=1e-6)
+        assert_allclose(obs.features["ego"][22:25], (0, -1 / 5.5, 0), atol=1e-6)
         assert_allclose(obs.points, [[0, -3, 0], [2, 0, 0], [0, 0, -1]], atol=1e-6)
         assert_allclose(obs.peers, [[0, -2, 0, 0, -1, 0]], atol=1e-6)
 
@@ -114,7 +116,7 @@ class AdapterTests(unittest.TestCase):
         assert_allclose(
             ego[12:22], [0.5, 0.5, 0, 0.5, -0.5, 0, 0.5, -0.5, 6.06 / 60, 1]
         )
-        assert_allclose(ego[25:], [1, 1, 1, 1, 1, 0.5, 0.5, 0, 0])
+        assert_allclose(ego[25:34], [1, 1, 1, 1, 1, 0.5, 0.5, 0, 0])
         self.assertFalse(obs.vertical_reliable)
         self.assertEqual(a.timestamps["lidar"], (0, 0.1))
         self.assertEqual(a.timestamps["neighbors"], (0, 0.1))
@@ -154,7 +156,7 @@ class AdapterTests(unittest.TestCase):
             "lidar_mask": (594,),
             "neighbors": (16, 8),
             "neighbors_mask": (16,),
-            "ego": (34,),
+            "ego": (EGO_SIZE,),
             "beacon": (8,),
         }
         self.assertEqual({k: v.shape for k, v in obs.features.items()}, expected)

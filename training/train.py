@@ -10,19 +10,14 @@ def parse_args(argv=None):
     from .env import STAGES
 
     p = argparse.ArgumentParser(
-        description="Recurrent PPO in the AeroSwarm simulator",
+        description="PointNet + recurrent PPO, direct acceleration (m/s²), no safety intervention",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument(
-        "--out", type=Path, default=Path("training/runs/teacher"), help="run directory"
+        "--out", type=Path, default=Path("training/runs/accel"), help="run directory"
     )
     p.add_argument(
-        "--stage", choices=STAGES, default="empty", help="initial training scene"
-    )
-    p.add_argument(
-        "--experiment-d",
-        action="store_true",
-        help="simulator only: from forest onward skip safety overrides and score collisions -100",
+        "--stage", choices=STAGES, default=STAGES[0], help="initial training scene"
     )
     p.add_argument(
         "--curriculum",

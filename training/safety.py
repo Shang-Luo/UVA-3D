@@ -1,4 +1,7 @@
-"""Velocity envelope and independent swept-volume check using sensor data only."""
+"""Legacy speed-controller reference, retained for its isolated regression tests.
+
+Acceleration training, evaluation, and data collection never load this module.
+"""
 
 from __future__ import annotations
 

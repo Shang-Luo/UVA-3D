@@ -6,13 +6,14 @@ import torch
 from torch import nn
 from torch.distributions import Independent, Normal
 
+from backend.engine import MAX_ACCEL
+
+from .adapter import EGO_SIZE
+
 
 def project(u: torch.Tensor) -> torch.Tensor:
-    """Bound raw actions before the environment applies speed and safety limits."""
-    action = u.tanh()
-    xy = action[..., :2]
-    xy = xy / xy.norm(dim=-1, keepdim=True).clamp_min(1)
-    return torch.cat((xy, action[..., 2:]), dim=-1)
+    """Smooth radial squash into the physical 3-D acceleration ball (m/s²)."""
+    return MAX_ACCEL * u * torch.rsqrt(1 + u.square().sum(dim=-1, keepdim=True))
 
 
 def distribution(out: dict[str, torch.Tensor]) -> Independent:
@@ -63,7 +64,7 @@ class Policy(nn.Module):
 
         self.lidar = SetEncoder(4, width, 2 * width, h)
         self.neighbors = SetEncoder(8, width, 2 * width)
-        self.ego = encoder(34, 2 * width, 2 * width)
+        self.ego = encoder(EGO_SIZE, 2 * width, 2 * width)
         self.beacon = encoder(8, width, width)
         self.fusion = nn.Sequential(
             nn.Linear(9 * width, 6 * width), nn.LayerNorm(6 * width), nn.SiLU()
@@ -79,7 +80,11 @@ class Policy(nn.Module):
             nn.Linear(h, 2 * width), nn.SiLU(), nn.Linear(2 * width, 1)
         )
         self.risk = nn.Sequential(nn.Linear(h, width), nn.SiLU(), nn.Linear(width, 1))
-        self.log_std = nn.Parameter(torch.full((3,), -0.7))
+        # A bias in acceleration accumulates into velocity for the entire
+        # flight. Start near zero, with exploration driven by the Gaussian.
+        nn.init.orthogonal_(self.actor[-1].weight, gain=0.01)
+        nn.init.zeros_(self.actor[-1].bias)
+        self.log_std = nn.Parameter(torch.full((3,), -1.5))
 
     def _sequence(self, x, hidden, reset):
         if self.kind == "no_gru":
@@ -115,6 +120,7 @@ class Policy(nn.Module):
         mu = self.actor(seq)
         return {
             "mu": mu,
+            "acceleration": project(mu),
             "log_std": self.log_std.clamp(-4.0, 0.0).expand_as(mu),
             "value": self.critic(seq).squeeze(-1),
             "risk_logit": self.risk(seq).squeeze(-1),

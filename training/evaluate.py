@@ -15,26 +15,27 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
+from .adapter import ACTION_SPACE
 from .env import STAGES, Env
 from .losses import risk_targets
-from .model import project
 from .runtime import configure, policy_load, tensor_obs
 
 
 def _act(model, obs, hidden, device):
     if model is None:
-        # Compensate for the 2:1 horizontal/vertical speed limits so that
-        # the physical velocity points at the beacon, even on steep climbs.
+        # Independent baseline with a constant 2 m/s² thrust toward the beacon.
         beacon = obs["beacon"]
         direction = beacon[:, :3] * beacon[:, 6:7]
-        direction[:, 2] *= 2
-        scale = np.maximum(
-            np.linalg.norm(direction[:, :2], axis=1), np.abs(direction[:, 2])
+        return (
+            2.0
+            * direction
+            / np.maximum(1.0, np.linalg.norm(direction, axis=1, keepdims=True)),
+            None,
+            None,
         )
-        return direction / np.maximum(scale[:, None], 1e-6), None, None
     out = model(tensor_obs({k: v[:, None] for k, v in obs.items()}, device), hidden)
     return (
-        project(out["mu"][:, 0]).cpu().numpy(),
+        out["acceleration"][:, 0].cpu().numpy(),
         out["h_next"],
         out["risk_logit"][:, 0],
     )
@@ -45,8 +46,6 @@ def _risk(logits, valid, finished, collided):
     if not logits:
         return {"risk_n": 0, "risk_positives": 0, "risk_nll": 0.0}
     scores = torch.stack(logits, dim=1).cpu()
-    # A landed or finished aircraft can be hit by a peer later. Such a
-    # collision must not propagate back to its already completed trajectory.
     done = torch.as_tensor(np.stack(finished, axis=1))
     done[:, -1] = True
     hit = torch.zeros_like(done)
@@ -68,6 +67,8 @@ def _episode(env, model, seed, device, trace=None):
     if trace is not None:
         trace.update(
             seed=seed,
+            action_space=ACTION_SPACE,
+            valid=[],
             scene=env.engine.cfg.model_dump(mode="json"),
             routes=[
                 [w.model_dump(mode="json") for w in m.waypoints]
@@ -95,7 +96,7 @@ def _episode(env, model, seed, device, trace=None):
             for reason, v in zip(info["reason"], manual, strict=True)
         )
         stationary = np.where(
-            manual & (np.linalg.norm(info["executed"], axis=1) < 0.05),
+            manual & (np.linalg.norm(info["velocity"], axis=1) < 0.05),
             stationary + 1,
             0,
         )
@@ -106,6 +107,7 @@ def _episode(env, model, seed, device, trace=None):
             finished.append(info["finished"])
         if trace is not None:
             trace["times"].append(float(info["time"]))
+            trace["valid"].append(manual.tolist())
             trace["positions"].append(env.engine.pos.tolist())
             trace["executed"].append(info["executed"].tolist())
             trace["reason"].append(info["reason"])
@@ -148,7 +150,7 @@ def _summary(rows):
         "success_rate": len(successes) / n,
         "collision_rate": sum(bool(r["collision"]) for r in rows) / n,
         "obstacle_collision_rate": sum(r["collision"] == "obstacle" for r in rows) / n,
-        "peer_collision_rate": sum(r["collision"] == "peer" for r in rows) / n,
+        "ceiling_collision_rate": sum(r["collision"] == "ceiling" for r in rows) / n,
         "blocked_rate": sum(r["blocked"] for r in rows) / n,
         "interrupted_rate": sum(r["interrupted"] for r in rows) / n,
         "timeout_rate": sum(r["timeout"] for r in rows) / n,
@@ -174,8 +176,12 @@ def _trials(model, env, episodes, seed, device, trace=None, log=None, progress=F
     rows = []
     try:
         for i in tqdm(
-            range(episodes), desc="Validation", unit="ep", leave=False,
-            disable=not progress, dynamic_ncols=True,
+            range(episodes),
+            desc="Validation",
+            unit="ep",
+            leave=False,
+            disable=not progress,
+            dynamic_ncols=True,
         ):
             row = _episode(env, model, seed + i, device, trace if i == 0 else None)
             if log is not None:
@@ -198,12 +204,14 @@ def evaluate(
     drop=0.0,
     blackout=0.0,
     progress=False,
-    experiment_d=False,
 ):
     """Validate deterministically. Do not disturb the learner's recurrent state or mode."""
     env = Env(
-        stage=stage, max_steps=max_steps, delay=delay, drop=drop, blackout=blackout,
-        experiment_d=experiment_d,
+        stage=stage,
+        max_steps=max_steps,
+        delay=delay,
+        drop=drop,
+        blackout=blackout,
     )
     return _summary(_trials(model, env, episodes, seed, device, progress=progress))
 
@@ -278,17 +286,16 @@ def _peak_rss():
 
 @torch.inference_mode()
 def _benchmark(path, device, seed, threads, warmup, repeats):
-    """Fresh process per checkpoint. Time packet adaptation through safety, excluding physics."""
+    """Fresh process per checkpoint. Time packet adaptation through acceleration output, excluding physics."""
     from backend.engine import CONTROL_TICKS
     from backend.model import HZ
 
     from .adapter import Adapter
     from .curriculum import make_engine
-    from .safety import enforce
 
     configure(seed, threads)
     model, _ = _load(path, device)
-    engine = make_engine("gate", seed)
+    engine = make_engine("gate_one", seed)
     adapter = Adapter()
     previous = np.zeros(3, np.float32)
     hidden = None
@@ -300,9 +307,8 @@ def _benchmark(path, device, seed, threads, warmup, repeats):
     for i in range(warmup + repeats):
         # Hover for exactly one control interval. This gives every policy the
         # same stream of genuine 200 Hz sensor history, independent of speed.
-        engine.control({})
         for _ in range(CONTROL_TICKS):
-            engine.advance()
+            engine.advance(acceleration=np.zeros((1, 3)))
         packet = engine.control_state()["drones"][0]
         now = engine.tick / HZ
         packet["beacon"]["time"] = now
@@ -313,7 +319,7 @@ def _benchmark(path, device, seed, threads, warmup, repeats):
         actions, hidden, _ = _act(model, obs, hidden, device)
         # _act has copied the action back to the CPU before returning.
         inferred = perf_counter_ns()
-        _, previous, _, _ = enforce(actions[0], state, previous)
+        previous = state.rotation @ actions[0]
         end = perf_counter_ns()
         if i >= warmup:
             elapsed.append((end - start) * 1e-6)
@@ -335,11 +341,6 @@ def _benchmark(path, device, seed, threads, warmup, repeats):
 def _args(argv):
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter
-    )
-    p.add_argument(
-        "--experiment-d",
-        action="store_true",
-        help="evaluate every policy under the same D simulator rules from forest onward",
     )
     p.add_argument(
         "--policy",
@@ -390,7 +391,7 @@ def _args(argv):
             p.error("use --policy LABEL=PATH with a short alphanumeric label")
         groups.setdefault(label, []).append(path)
     a.policy = groups
-    a.stage = list(dict.fromkeys(a.stage or ["empty"]))
+    a.stage = list(dict.fromkeys(a.stage or STAGES))
     return a
 
 
@@ -431,6 +432,7 @@ def _run(args, stream, stage, label, run, path):
         "run": run,
         "checkpoint": path,
         "kind": kind,
+        "action_space": ACTION_SPACE,
     }
 
     def log(row):
@@ -440,16 +442,15 @@ def _run(args, stream, stage, label, run, path):
             flush=True,
         )
 
-    trace = dict(meta) if args.trace else None
     env = Env(
         stage=stage,
         max_steps=args.max_steps,
         delay=args.delay,
         drop=args.drop,
         blackout=args.blackout,
-        experiment_d=args.experiment_d,
     )
     meta["unshielded"] = env.unshielded
+    trace = dict(meta) if args.trace else None
     batch = _trials(model, env, args.episodes, args.seed, args.device, trace, log)
     if trace is not None:
         target = args.out / "traces" / f"{stage}_{label}_{run}.json"

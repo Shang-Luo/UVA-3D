@@ -11,12 +11,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from backend.engine import MAX_ACCEL
 from backend.geometry import PARTS, REACH, rotation
 from backend.model import AXES
 
+ACTION_SPACE = "acceleration_flu_mps2_v1"
 EPS = 1e-8
 RANGE = 60.0
 RAYS = 594
+EGO_SIZE = 40
 OBS_KEYS = ("lidar", "lidar_mask", "neighbors", "neighbors_mask", "ego", "beacon")
 MAX_PEERS = 16
 BEACON_TTL = 0.30
@@ -54,7 +57,7 @@ def _vector(x, n=3):
 
 
 def _cloud(data, rot):
-    """Keep all usable returns for braking; pool only the nearest per voxel."""
+    """Keep all usable returns for clearance metrics; pool only the nearest per voxel."""
     features = np.zeros((RAYS, 4), np.float32)
     mask = np.zeros(RAYS, bool)
     empty = np.empty((0, 3), np.float32)
@@ -298,7 +301,7 @@ class Adapter:
             drone, now, switched, rot
         )
 
-        ego = np.zeros(34, np.float32)
+        ego = np.zeros(EGO_SIZE, np.float32)
         endpoints = []
         for i, name in enumerate(DIRECTIONS):
             t, value = self._tof.get(name, (-math.inf, 0))
@@ -318,7 +321,7 @@ class Adapter:
         velocity = (
             (self._measured @ rot).astype(np.float32)
             if reliable
-            else previous_body.copy()
+            else np.zeros(3, np.float32)
         )
         if flow and now - flow[-1][0] <= 0.06 + EPS:
             ego[18:20] = np.mean([x for _, x in flow], axis=0) / 3
@@ -332,7 +335,10 @@ class Adapter:
             ego[27] = 1
             # Downward ranging is gravity aligned even when pitching.
             endpoints.append(-height * rot[2])
-        ego[22:25] = previous_body / 3
+        # Previous command is acceleration. Never use it as a velocity estimate.
+        ego[22:25] = previous_body / MAX_ACCEL
+        ego[34:37] = np.clip(velocity / 6, -2, 2)
+        ego[37:40] = rot[2]  # world up in FLU, integrated from the gyro
         np.clip(ego[12:25], -2, 2, out=ego[12:25])
 
         scan_age, peer_age = self._age("lidar", now), self._age("neighbors", now)
