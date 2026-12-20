@@ -6,12 +6,14 @@
 
 推荐使用 Python 3.11 或 3.12。仿真、训练和验证共用根目录的 `requirements.txt`，其中已包含 PyTorch 和 tqdm。解压后进入项目根目录执行以下命令。
 
+**每次启动必须显式传入 `--host` 和 `--port`，没有默认值。** 以下示例用 `127.0.0.1` 仅监听本机，使用端口 `3000`。可将其替换为本机可绑定的主机名或 IP 地址以及可用端口（1–65535）。
+
 ```bash
 python -m pip install -r requirements.txt
-python -m val
+python -m val --host 127.0.0.1 --port 3000
 ```
 
-打开 **[http://127.0.0.1:3000/](http://127.0.0.1:3000/)**。只需启动一次服务，仿真与测试都在同一个标签页中运行。
+按上述示例启动后，打开 **[http://127.0.0.1:3000/](http://127.0.0.1:3000/)**。只需启动一次服务，仿真与测试都在同一个标签页中运行。
 
 - **实时仿真** 打开「算法管理」，点击「导入 .pt」或将模型拖入弹窗。选好程序干预状态，点击「应用并重置仿真」后再播放。
 - **点云视图** 位于仿真视窗左上方，支持内置信标、`.pt` 和 `.py`。开启所选无人机的 3D 激光雷达，选择「单帧」查看最近一次扫描，或选择「累计」查看飞行中积累的回波。左栏「PLY」可导出当前点集。进入点云时镜头跟随无人机，切回场景会恢复之前的视角。暂停和碰撞后仍可查看。
@@ -23,7 +25,7 @@ python -m val
 
 升级时用 Ctrl+C 停止旧进程，在项目根目录用原来的虚拟环境执行上面两条命令，然后用 Ctrl+F5 刷新首页并重新导入模型。前端已编译，无需安装 Node.js。
 
-需要从命令行传入脚本时，用 `python -m val val/example.py` 代替上面的启动命令，把示例路径换成自己的 `step(state)` 脚本即可。也可直接在网页导入 `.py`，或将可信脚本放入 `val/algorithms/`。
+需要从命令行传入脚本时，用 `python -m val --host 127.0.0.1 --port 3000 val/example.py` 代替上面的启动命令，把示例路径换成自己的 `step(state)` 脚本即可。也可直接在网页导入 `.py`，或将可信脚本放入 `val/algorithms/`。
 
 ## 仿真平台
 
@@ -42,7 +44,7 @@ python -m val
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m val
+.\.venv\Scripts\python.exe -m val --host 127.0.0.1 --port 3000
 ```
 
 **macOS / Linux**
@@ -50,10 +52,10 @@ py -3.12 -m venv .venv
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m val
+.venv/bin/python -m val --host 127.0.0.1 --port 3000
 ```
 
-打开 <http://127.0.0.1:3000/>，从顶部的「测试模式」进入验证。已有的 `python -m uvicorn backend.main:app --host 127.0.0.1 --port 3000` 命令启动同一应用，两种启动方式任选一种。首次安装依赖需要网络，之后应用和 Python WebAssembly 资源均由本地服务提供。不要直接双击 HTML 文件。服务未设置多用户访问控制，建议保持本机监听。
+打开 <http://127.0.0.1:3000/>，从顶部的「测试模式」进入验证。如果修改了监听地址或端口，请使用对应的网址。首次安装依赖需要网络，之后应用和 Python WebAssembly 资源均由本地服务提供。不要直接双击 HTML 文件。服务未设置多用户访问控制，建议保持本机监听。
 
 ## 调整帧率与查看仿真步频
 
@@ -83,7 +85,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=%h/AeroSwarm
-ExecStart=%h/AeroSwarm/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 3000
+ExecStart=%h/AeroSwarm/.venv/bin/python -m val --host 127.0.0.1 --port 3000
 Restart=on-failure
 RestartSec=3
 
@@ -103,8 +105,9 @@ systemctl --user status aeroswarm.service
 
 ## 启动检查与排错
 
+- 缺少 `--host` 或 `--port` 时，启动命令会输出用法并退出。主机名中不要包含 `http://`、端口或路径。指定的端口被占用时，请显式选择其他空闲端口。
 - 在浏览器访问 <http://127.0.0.1:3000/api/demo/grid> 应能看到 JSON。打开首页右上角应显示「已连接」，播放后仿真时钟和底栏步频应发生变化。
-- 仅首次安装或更新依赖时运行 pip。以后进入项目目录并激活虚拟环境，直接运行 `python -m val` 即可。手动启动时关闭终端会停止服务，按 Ctrl+C 可主动退出。
+- 仅首次安装或更新依赖时运行 pip。以后进入项目目录并激活虚拟环境，直接运行 `python -m val --host 127.0.0.1 --port 3000` 即可。手动启动时关闭终端会停止服务，按 Ctrl+C 可主动退出。
 - 若找不到 backend 模块，请确认当前目录里有 backend、dist 和 requirements.txt。若 API 可以访问但首页返回 404，确认 dist/index.html 已存在，再重启后端。
 - 若首页提示无法启动 WebGL 2，请打开浏览器硬件加速。页面能打开但一直未连接时，检查代理是否允许 WebSocket。浏览器与服务器时钟无需同步。
 

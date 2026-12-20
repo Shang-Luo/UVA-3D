@@ -1,5 +1,6 @@
 """Regression tests for deferred execution, safety, replay and controller boundaries."""
 
+import io
 import json
 import tempfile
 import unittest
@@ -47,22 +48,71 @@ class ValidationTests(unittest.TestCase):
                 if msg["type"] in ("complete", "error", "stopped"):
                     return events
 
-    def test_default_launcher_uses_the_root_application(self):
-        with patch("sys.argv", ["val"]), patch("val.__main__.uvicorn.run") as run:
-            main()
-        run.assert_called_once()
-        self.assertIs(run.call_args.args[0], app)
-        self.assertEqual(run.call_args.kwargs["host"], "127.0.0.1")
-        self.assertEqual(run.call_args.kwargs["port"], 3000)
+    def test_cli_requires_explicit_listen_address_and_port(self):
+        host = ["--host", "localhost"]
+        port = ["--port", "4321"]
+        for args in (
+            [],
+            host,
+            port,
+            [str(self.algorithms)],
+            ["--runs", str(self.runs)],
+            ["--ho", "localhost", *port],
+            [*host, "--po", "4321"],
+            ["--host", "", *port],
+            ["--host", "  ", *port],
+            ["--host", "http://localhost", *port],
+            ["--host", "localhost:4321", *port],
+            [*host, "--port", "0"],
+            [*host, "--port", "-1"],
+            [*host, "--port", "65536"],
+            [*host, "--port", "abc"],
+        ):
+            with (
+                self.subTest(args=args),
+                patch("sys.argv", ["val", *args]),
+                patch("sys.stderr", new_callable=io.StringIO) as stderr,
+                patch("val.__main__.uvicorn.run") as run,
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("-m val", stderr.getvalue())
+                run.assert_not_called()
+
+    def test_cli_passes_operator_values_to_the_root_application(self):
+        for host, port in (("localhost", 4321), ("127.0.0.1", 1), ("::1", 65535)):
+            with (
+                self.subTest(host=host, port=port),
+                patch("sys.argv", ["val", "--host", host, "--port", str(port)]),
+                patch("val.__main__.uvicorn.run") as run,
+            ):
+                main()
+                run.assert_called_once()
+                self.assertIs(run.call_args.args[0], app)
+                self.assertEqual(run.call_args.kwargs["host"], host)
+                self.assertEqual(run.call_args.kwargs["port"], port)
 
     def test_cli_controller_keeps_both_modes_on_the_same_app(self):
         script = self.algorithms / "custom.py"
         script.write_text("def step(state): return {}\n")
+        args = [
+            "val",
+            str(script),
+            "--runs",
+            str(self.runs),
+            "--host",
+            "localhost",
+            "--port",
+            "3456",
+        ]
         with (
-            patch("sys.argv", ["val", str(script), "--runs", str(self.runs)]),
+            patch("sys.argv", args),
             patch("val.__main__.uvicorn.run") as run,
         ):
             main()
+        self.assertEqual(run.call_args.kwargs["host"], "localhost")
+        self.assertEqual(run.call_args.kwargs["port"], 3456)
         with TestClient(run.call_args.args[0]) as client:
             self.assertTrue(client.get("/").is_success)
             self.assertTrue(client.get("/api/demo/grid").is_success)
