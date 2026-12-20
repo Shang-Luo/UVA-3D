@@ -393,9 +393,15 @@ export function obstacle(o: Obstacle) {
       random(100 + (variant ? Number(variant) : Math.round(o.x * 19))),
     );
   } else if (o.kind === "column") {
-    rod(g, 0x939ba2, 0, h / 2, 0, w / 2, h, 32);
-    for (const y of [0.08, 0.82, 0.91])
-      rod(g, 0xe69a32, 0, h * y, 0, w * 0.505, 0.048 * h, 32);
+    if (o.id?.startsWith("bamboo-")) {
+      rod(g, 0x387961, 0, h / 2, 0, w / 2, h, 24);
+      for (const y of [0.08, 0.29, 0.5, 0.71, 0.92])
+        rod(g, 0x91be7f, 0, h * y, 0, w * 0.508, 0.019 * h, 24);
+    } else {
+      rod(g, 0x939ba2, 0, h / 2, 0, w / 2, h, 32);
+      for (const y of [0.08, 0.82, 0.91])
+        rod(g, 0xe69a32, 0, h * y, 0, w * 0.505, 0.048 * h, 32);
+    }
   } else if (o.kind === "box") {
     box(g, 0x455c74, 0, h / 2, 0, w, h, d, 0.025);
     // High-contrast end caps stay legible in the top-down planning view.
@@ -762,12 +768,9 @@ export function ground(terrain: Scene["terrain"], grid: boolean) {
     rng = random(121);
   ctx.fillStyle = canyon
     ? "#e9b883"
-    : terrain === "slalom" ||
-        terrain === "beacon" ||
-        terrain === "vertical" ||
-        terrain === "challenge"
-      ? "#526371"
-      : "#89949a";
+    : terrain === "yard"
+      ? "#89949a"
+      : "#526371";
   ctx.fillRect(0, 0, 1024, 1024);
   if (canyon)
     for (let i = 0; i < 18000; i++) {

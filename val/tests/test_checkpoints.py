@@ -76,7 +76,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(a["model"], "teacher")
         self.assertEqual(a["name"], "模型 best.pt")
         self.assertTrue(a["experiment_d"])
-        self.assertEqual(a["validation"]["count"], 3)
+        self.assertNotIn("validation", a)
         self.assertEqual(self.upload(first, "copy.PT").json(), a)
         b = self.upload(checkpoint("student")).json()
         c = self.upload(checkpoint("no_gru")).json()
@@ -109,7 +109,7 @@ class CheckpointTests(unittest.TestCase):
     def test_validation_and_live_simulation_share_only_weights(self):
         meta = self.upload(checkpoint()).json()
         self.assertFalse((self.folder / "runs").exists())
-        cfg = self.client.get("/api/demo/grid").json()
+        cfg = self.client.get("/val/api/preview/straight").json()
         cfg["algorithm"] = "custom"
         cfg["drones"][0]["yaw"] = 0
         cfg["loop"] = False
@@ -118,8 +118,8 @@ class CheckpointTests(unittest.TestCase):
                 ws.send_json(
                     {
                         "algorithm": meta["id"],
-                        "scope": "editor",
-                        "scene": cfg,
+                        "scope": "straight",
+                        "count": 1,
                         "safety": safety,
                         "seconds": 1,
                     }
@@ -161,7 +161,7 @@ class CheckpointTests(unittest.TestCase):
                 ws.send_json(
                     {
                         "algorithm": meta["id"],
-                        "scope": "empty",
+                        "scope": "straight",
                         "parallel": width,
                         "count": 3,
                         "seconds": 1,
@@ -209,8 +209,8 @@ class CheckpointTests(unittest.TestCase):
         for kind, width in (("teacher", 128), ("student", 64), ("no_gru", 128)):
             with self.subTest(model=kind):
                 net = Network(io.BytesIO(checkpoint(kind)))
-                req = Request(algorithm="test", scope="forest")
-                f = Flight(("forest", "forest", 9000000), req, {}, net)
+                req = Request(algorithm="test", scope="bamboo")
+                f = Flight(("bamboo", 9000000), req, {}, net)
                 inputs = f.observation
                 without_trace, state, details = net.predict(inputs, None, record=False)
                 self.assertFalse(details)
@@ -242,7 +242,7 @@ class CheckpointTests(unittest.TestCase):
     def test_model_ids_cannot_select_arbitrary_paths_or_python(self):
         (self.folder / "test.py").write_text("raise AssertionError()")
         key = self.client.get("/val/api/catalog").json()["algorithms"][0]["id"]
-        cfg = self.client.get("/api/demo/grid").json()
+        cfg = self.client.get("/val/api/preview/straight").json()
         cfg["algorithm"] = "custom"
         with self.client.websocket_connect("/ws/view") as ws:
             for bad in ["a.pt", "pt-" + "0" * 64, key]:

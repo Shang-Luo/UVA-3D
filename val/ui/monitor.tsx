@@ -8,7 +8,6 @@ import {
   ChevronRight,
   CirclePause,
   Download,
-  FileJson2,
   Focus,
   Gauge,
   Layers,
@@ -27,7 +26,8 @@ import {
   X,
 } from "lucide-react";
 import { type Scene, type View } from "../../src/types";
-import { restoreScene } from "../../src/client";
+import { type LoadedProblem, readProblem, fromScene } from "../../src/problem";
+import { jsonFile } from "../../src/ui";
 import { importCheckpoint } from "../../src/checkpoints";
 import {
   type Algorithm,
@@ -101,17 +101,14 @@ function readRateLimit(m: Algorithm) {
 }
 function storageKey(m: Algorithm, s: Settings) {
   return [
-    "val.v1",
+    "val.v2",
     m.id,
     m.sha256,
     s.count,
     s.seed,
     s.seconds,
     Number(s.safety),
-    // Keep legacy replays accessible under their original control settings.
-    ...(s.rate_limit === (m.kind === "pt")
-      ? []
-      : ["rate", Number(s.rate_limit)]),
+    Number(s.rate_limit),
   ].join(".");
 }
 type BrowserEntry = Awaited<ReturnType<typeof browserAlgorithm>>;
@@ -148,9 +145,10 @@ export function Validation({
       rate_limit: readRateLimit(model),
     };
   });
-  const groups = scenarios(catalog, model, opt);
-  const total = groups.filter((g) => !g.extra).reduce((n, g) => n + g.count, 0);
-  const [selected, setSelected] = useState(() => read("val.scene", "forest"));
+  const [custom, setCustom] = useState<LoadedProblem>();
+  const groups = scenarios(catalog, opt, custom);
+  const total = catalog.cases.length * opt.count;
+  const [selected, setSelected] = useState(() => read("val.scene", "straight"));
   const group = groups.find((g) => g.id === selected) ?? groups[0];
   const [results, setResults] = useState(() =>
     read<Results>(storageKey(model, opt), {}),
@@ -186,7 +184,6 @@ export function Validation({
   const [loading, setLoading] = useState(false);
   const [scene, setScene] = useState<Scene>();
   const [flight, setFlight] = useState<Flight>();
-  const [custom, setCustom] = useState<Scene>();
   const [cloud, setCloud] = useState<CloudMode>("scene");
   const [view, setView] = useState<View>("orbit");
   const [speedup, setSpeed] = useState(1);
@@ -196,7 +193,6 @@ export function Validation({
   const player = useRef<Replay>(undefined);
   const host = useRef<HTMLDivElement>(null);
   const [panelKey, resetPanel] = useState(0);
-  const fileInput = useRef<HTMLInputElement>(null);
   const script = flight?.algorithm.kind !== "pt";
   const Icon = icons[group.id] ?? Box;
   const frame = flight && flight.frames[locate(flight.frames, at)];
@@ -247,7 +243,6 @@ export function Validation({
     remember("val.options", s);
     setResults(read<Results>(storageKey(a, s), {}));
     setPickedSeed(undefined);
-    if (selected === "validation" && !a.validation) setSelected("forest");
   }
   async function refresh() {
     if (locked) return;
@@ -273,6 +268,19 @@ export function Validation({
     if (pt) setImporting(true);
     else setRefreshing(true);
     try {
+      if (file.name.toLowerCase().endsWith(".json")) {
+        const loaded = await readProblem(file);
+        setCustom(loaded);
+        setSelected(loaded.id);
+        setPickedSeed(undefined);
+        setProgress(undefined);
+        setPlaying(false);
+        setPanel("tests");
+        resetPanel((v) => v + 1);
+        setLeft(true);
+        if (mobile()) setRight(false);
+        return;
+      }
       if (pt) {
         const model = await importCheckpoint(file);
         setCatalog((old) => ({
@@ -285,7 +293,7 @@ export function Validation({
         change(model, opt);
       } else {
         if (!file.name.toLowerCase().endsWith(".py"))
-          throw Error("请导入 .py 算法或 .pt 模型");
+          throw Error("请导入 .py 算法、.pt 模型或 .json 题目");
         const entry = await browserAlgorithm(file);
         setLocal(entry);
         change(entry.algorithm, opt);
@@ -314,23 +322,14 @@ export function Validation({
   function start(scope: string) {
     if (panel === "setup" || locked || cancel.current || model.error) return;
     const all = scope === "all";
-    const target = all ? groups[0] : groups.find((g) => g.id === scope);
+    const target = groups.find((g) => (all ? !g.imported : g.id === scope));
     if (!target) return;
-    const customScene =
-      custom ?? read<Scene | undefined>("aero-scene", undefined);
-    if (scope === "editor" && !customScene) {
-      setError("请先载入场景 JSON，或在仿真平台应用一张单机地图。");
-      return;
-    }
     const job: Job = { ...opt, scope, algorithm: model.id };
     if (model.kind === "browser") job.browser_name = model.name;
-    if (scope === "editor" && customScene) {
-      try {
-        job.scene = restoreScene(customScene);
-      } catch (e) {
-        setError(msg(e));
-        return;
-      }
+    if (target.imported) {
+      if (!custom || custom.id !== scope) return;
+      job.problem = custom.problem;
+      job.count = 1;
     }
     setError("");
     setPlaying(false);
@@ -354,7 +353,7 @@ export function Validation({
           setResults((old) =>
             Object.fromEntries(
               Object.entries(old).filter(([key]) =>
-                all ? catalog.extra[key] : key !== scope,
+                all ? key.startsWith("user-") : key !== scope,
               ),
             ),
           );
@@ -470,13 +469,11 @@ export function Validation({
         setFlight(trace);
         clock.current = t;
         setAt(t);
-      } else if (group.id === "editor") {
-        const raw = custom ?? read<Scene | undefined>("aero-scene", undefined);
-        if (raw && raw.drones?.length === 1 && raw.waypoints?.length)
-          setScene(restoreScene(raw));
+      } else if (custom?.id === group.id) {
+        setScene(custom.scene);
       } else {
         const preset = await get<Scene>(
-          "/val/api/preview/" + group.course + "?seed=" + activeSeed,
+          "/val/api/preview/" + group.id + "?seed=" + activeSeed,
           ctrl.signal,
         );
         if (!ctrl.signal.aborted) setScene(preset);
@@ -491,7 +488,6 @@ export function Validation({
       });
     return () => ctrl.abort();
   }, [
-    group.course,
     group.id,
     activeSeed,
     row,
@@ -503,13 +499,7 @@ export function Validation({
   useEffect(() => {
     if (!host.current || !scene) return;
     try {
-      player.current = new Replay(
-        host.current,
-        scene,
-        group.id,
-        flight,
-        setView,
-      );
+      player.current = new Replay(host.current, scene, flight, setView);
       player.current.seek(clock.current);
     } catch (e) {
       setError("无法显示三维场景，请检查 WebGL 2 支持。");
@@ -615,7 +605,7 @@ export function Validation({
         setDragging(false);
         if (!locked && !popup && e.dataTransfer.files.length) {
           if (e.dataTransfer.files.length > 1)
-            setError("每次请拖入一个 .py 或 .pt 文件");
+            setError("每次请拖入一个 .py、.pt 或 .json 文件");
           else loadFile(e.dataTransfer.files[0]);
         }
       }}
@@ -631,7 +621,9 @@ export function Validation({
       }
     >
       {dragging && (
-        <div className="file-drop">松开以导入 .py 算法或 .pt 模型</div>
+        <div className="file-drop">
+          松开以导入 .py 算法、.pt 模型或 .json 题目
+        </div>
       )}
       <header className="lab-head" inert={!!popup}>
         <div className="wordmark">
@@ -716,6 +708,26 @@ export function Validation({
           locked={locked}
           select={(a) => change(a, opt)}
           openFile={loadFile}
+          saveProblem={
+            scene && !loading
+              ? () => {
+                  const file =
+                    custom?.id === group.id
+                      ? custom.problem
+                      : fromScene(
+                          scene,
+                          group.label,
+                          "测试点种子 " + activeSeed,
+                        );
+                  jsonFile(file, group.id + "-" + activeSeed + ".aeromap");
+                }
+              : undefined
+          }
+          removeProblem={() => {
+            if (group.imported) choose(groups.find((g) => !g.imported)!);
+            setCustom(undefined);
+            setProgress(undefined);
+          }}
           activeSeed={activeSeed}
           pick={choose}
           run={start}
@@ -727,7 +739,7 @@ export function Validation({
           <div className="flight-head">
             <div className="title-lab">
               <Icon />
-              {group.label}
+              <span title={group.label}>{group.label}</span>
             </div>
             {panel !== "setup" && (
               <SceneButton
@@ -776,38 +788,6 @@ export function Validation({
               </div>
             ) : null}
             <div className="scene-tools">
-              {group.id === "editor" && (
-                <>
-                  <input
-                    ref={fileInput}
-                    hidden
-                    type="file"
-                    accept=".json"
-                    onChange={async (e) => {
-                      try {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const s = restoreScene(JSON.parse(await file.text()));
-                        if (s.drones.length !== 1 || !s.waypoints.length)
-                          throw Error("请使用带航点的单机地图");
-                        setCustom(s);
-                        setError("");
-                        setResults((old) => ({ ...old, editor: [] }));
-                        setPickedSeed(undefined);
-                      } catch (err) {
-                        setError(msg(err));
-                      }
-                    }}
-                  />
-                  <button
-                    disabled={locked}
-                    onClick={() => fileInput.current?.click()}
-                  >
-                    <FileJson2 />
-                    地图 JSON
-                  </button>
-                </>
-              )}
               {row && (
                 <a
                   title="下载本局回放 JSON"
@@ -978,24 +958,13 @@ export function Validation({
             ) : (
               scene && (
                 <div className="glass flight-chip">
-                  <Radar /> {group.fixed ? "初始视角" : "种子 " + activeSeed}
+                  <Radar /> {group.imported ? "导入题目" : "种子 " + activeSeed}
                   <span />
                   {scene.obstacles.length} 个障碍物
                 </div>
               )
             )}
             {loading && <div className="load-message">正在读取场景…</div>}
-            {!scene && !loading && group.id === "editor" && (
-              <div className="load-message empty-map">
-                <button
-                  className="primary"
-                  onClick={() => fileInput.current?.click()}
-                >
-                  <FileJson2 />
-                  载入单机地图 JSON
-                </button>
-              </div>
-            )}
           </div>
           {flight ? (
             <Timeline

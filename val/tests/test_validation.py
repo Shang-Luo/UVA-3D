@@ -15,6 +15,7 @@ from val.__main__ import main
 from val.catalog import Request, plan, preview
 from val.example import step
 from val.flight import Flight
+from val.problems import CASES, builtin
 
 
 class ValidationTests(unittest.TestCase):
@@ -33,7 +34,7 @@ class ValidationTests(unittest.TestCase):
 
     def run_job(self, **options):
         job = {
-            "scope": "empty",
+            "scope": "straight",
             "algorithm": "example",
             "count": 2,
             "seconds": 1,
@@ -115,7 +116,7 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["port"], 3456)
         with TestClient(run.call_args.args[0]) as client:
             self.assertTrue(client.get("/").is_success)
-            self.assertTrue(client.get("/api/demo/grid").is_success)
+            self.assertTrue(client.get("/api/demo/slalom").is_success)
             models = client.get("/val/api/catalog").json()["algorithms"]
             self.assertEqual(models[0]["name"], "custom.py")
             self.assertFalse(self.runs.exists())
@@ -144,7 +145,7 @@ class ValidationTests(unittest.TestCase):
         ):
             self.assertTrue(self.client.get("/val/").is_success)
             self.assertEqual(self.algorithms_list()[0]["name"], "idle.py")
-            self.assertTrue(self.client.get("/val/api/preview/forest").is_success)
+            self.assertTrue(self.client.get("/val/api/preview/bamboo").is_success)
         self.assertFalse(self.runs.exists())
         self.assertFalse(marker.exists())
         self.assertEqual(self.client.get("/val/algorithms/idle.py").status_code, 404)
@@ -153,14 +154,30 @@ class ValidationTests(unittest.TestCase):
 
     def test_full_plan_and_independent_validation(self):
         req = Request(scope="all", algorithm="example")
-        self.assertEqual(len(plan(req, {})), 107)
-        jobs = plan(
-            req, {"validation": {"stage": "forest", "count": 20, "seed": 2100000}}
-        )
-        self.assertEqual(len(jobs), 127)
-        self.assertEqual(jobs[100], ("validation", "forest", 2100000))
-        self.assertEqual(jobs[119], ("validation", "forest", 2100019))
-        self.assertEqual(len(plan(req.model_copy(update={"scope": "canyon"}), {})), 1)
+        jobs = plan(req)
+        self.assertEqual(len(jobs), 200)
+        self.assertEqual(jobs[0], ("straight", 9000000))
+        self.assertEqual(jobs[-1], ("mission", 9000019))
+        catalog = self.client.get("/val/api/catalog").json()
+        self.assertEqual([x["id"] for x in catalog["cases"]], list(CASES))
+        self.assertEqual(set(catalog), {"cases", "algorithms"})
+        for obsolete in (
+            "validation",
+            "canyon",
+            "editor",
+            "forest",
+            "scripted",
+            "speed",
+            "gate",
+            "empty",
+            "pillar",
+            "challenge",
+        ):
+            with self.assertRaises(ValueError):
+                plan(req.model_copy(update={"scope": obsolete}))
+            self.assertEqual(
+                self.client.get("/val/api/preview/" + obsolete).status_code, 404
+            )
 
     def test_each_episode_gets_a_fresh_python_process_and_exact_observation(self):
         file = self.algorithms / "control.py"
@@ -180,7 +197,7 @@ def step(state):
             encoding="utf-8",
         )
         algorithm = self.algorithms_list()[0]
-        events = self.run_job(algorithm=algorithm["id"], scope="scripted", safety=False)
+        events = self.run_job(algorithm=algorithm["id"], scope="mission", safety=False)
         self.assertEqual(events[-1]["type"], "complete", events[-1])
         self.assertEqual(events[0]["total"], 2)
         self.assertIn("progress", [e["type"] for e in events])
@@ -194,7 +211,7 @@ def step(state):
             self.assertEqual(data["frames"][1]["executed"], [0.1, 0, 0])
             self.assertEqual(data["frames"][-1]["executed"], [1, 0, 0])
             self.assertTrue(data["stats"]["timeout"])
-            self.assertEqual(len(data["scene"]["drones"]), 2)
+            self.assertEqual(len(data["scene"]["drones"]), 1)
             self.assertTrue(data["scans"])
             self.assertEqual(data["algorithm"], algorithm)
             self.assertFalse(data["safety"])
@@ -207,7 +224,7 @@ def step(state):
         job = {
             "algorithm": "browser-" + "0" * 64,
             "browser_name": "ok.py",
-            "scope": "pillar",
+            "scope": "wall",
             "count": 1,
             "seconds": 1,
         }
@@ -248,7 +265,7 @@ def step(state):
         job = {
             "algorithm": "browser-" + "0" * 64,
             "browser_name": "demo.py",
-            "scope": "empty",
+            "scope": "straight",
             "count": 2,
             "parallel": 2,
             "seconds": 1,
@@ -313,11 +330,13 @@ def step(state):
             sorted(e["row"]["seed"] for e in events if e["type"] == "result"),
             [9000000, 9000001, 9000002],
         )
-        self.assertEqual(self.run_job(scope="speed", parallel=8)[0]["parallel"], 1)
+        self.assertEqual(
+            self.run_job(scope="straight", count=1, parallel=8)[0]["parallel"], 1
+        )
         with self.client.websocket_connect("/val/ws") as ws:
             ws.send_json(
                 {
-                    "scope": "empty",
+                    "scope": "straight",
                     "count": 4,
                     "parallel": 2,
                     "algorithm": "browser-" + "0" * 64,
@@ -345,12 +364,12 @@ def step(state):
                 for safety in (True, False):
                     req = Request(
                         algorithm="example",
-                        scope="speed",
+                        scope="straight",
                         seconds=1,
                         safety=safety,
                         rate_limit=limit,
                     )
-                    env = Flight(plan(req, {})[0], req, {}, network)
+                    env = Flight(plan(req)[0], req, {}, network)
                     expected = network is not None if limit is None else limit
                     self.assertEqual(env.rate_limit, expected)
                     env.advance({"UAV-01": {"velocity": [2, 0, 1]}})
@@ -367,7 +386,7 @@ def step(state):
     def test_rate_limit_recorded_in_manifest_and_replay(self):
         self.assertEqual(self.run_job(rate_limit="off")[-1]["type"], "error")
         for enabled in (True, False):
-            events = self.run_job(scope="speed", rate_limit=enabled, safety=False)
+            events = self.run_job(scope="straight", rate_limit=enabled, safety=False)
             row = next(e["row"] for e in events if e["type"] == "result")
             folder = self.runs / row["run"]
             report = json.loads((folder / "report.json").read_text())
@@ -378,8 +397,10 @@ def step(state):
             self.assertEqual(row["interventions"], 0)
 
     def test_turn_preserves_script_speed_and_rate_limits(self):
-        req = Request(algorithm="example", scope="speed", safety=False, rate_limit=True)
-        env = Flight(plan(req, {})[0], req, {})
+        req = Request(
+            algorithm="example", scope="straight", safety=False, rate_limit=True
+        )
+        env = Flight(plan(req)[0], req, {})
         previous = np.array([9.6, 0.0, 7.2], dtype=np.float32)
         env.previous[0] = previous
         env.advance({"UAV-01": {"velocity": [12, 0, 0]}})
@@ -393,10 +414,10 @@ def step(state):
         inputs = []
         for safety in (False, True):
             job = Request(
-                algorithm="example", scope="pillar", count=1, seconds=6, safety=safety
+                algorithm="example", scope="wall", count=1, seconds=6, safety=safety
             )
-            env = Flight(plan(job, {})[0], job, {})
-            self.assertEqual(env.engine.cfg, preview("pillar", 9000000))
+            env = Flight(plan(job)[0], job, {})
+            self.assertEqual(env.engine.cfg, preview("wall", 9000000))
             inputs.append(json.dumps(env.state))
             while not env.advance(step(env.state)):
                 pass
@@ -426,10 +447,21 @@ def step(state):
                 self.assertEqual(events[-1]["type"], "error")
                 self.assertNotIn("result", [e["type"] for e in events])
 
-    def test_editor_and_speed_cases(self):
-        self.assertEqual(self.run_job(scope="speed")[-1]["type"], "complete")
-        cfg = preview("speed", 0)
-        events = self.run_job(scope="editor", scene=cfg.model_dump(mode="json"))
-        self.assertEqual(events[-1]["type"], "complete")
+    def test_problem_import_validation_matches_preview(self):
+        data = builtin("gate_offset", 104).model_dump(mode="json")
+        res = self.client.post("/val/api/problem", json=data)
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(self.runs.exists())
+        file = res.json()
+        events = self.run_job(scope=file["id"], problem=file["problem"], count=20)
+        self.assertEqual(events[-1]["type"], "complete", events[-1])
         self.assertEqual(events[0]["total"], 1)
-        self.assertEqual(self.run_job(scope="editor")[-1]["type"], "error")
+        row = next(e["row"] for e in events if e["type"] == "result")
+        trace = self.client.get(f"/val/api/run/{row['run']}/0.json").json()
+        self.assertEqual(trace["scene"], file["scene"])
+        self.assertEqual(row["case"], file["id"])
+        self.assertEqual(self.run_job(scope=file["id"])[-1]["type"], "error")
+        for scope in ("all", "straight", "user-other"):
+            self.assertEqual(
+                self.run_job(scope=scope, problem=data)[-1]["type"], "error"
+            )

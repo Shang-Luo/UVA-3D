@@ -79,28 +79,33 @@ export class Simulation {
     try {
       const saved = raw
         ? JSON.parse(raw)
-        : await fetch("/api/demo/canyon").then((r) => r.json());
+        : await fetch("/api/demo/slalom").then((r) => r.json());
       let scene = restoreScene(saved);
-      // Only upgrade factory presets when every field except the retired mode matches.
+      // Migrate only unedited factory layouts. Compare the exact saved version,
+      // including obsolete fleet algorithms, before replacing anything.
       const v3 = localStorage.getItem("aero-layout-v3");
+      const retired = ["yard", "canyon", "grid"].includes(scene.terrain);
+      const fleet = saved.algorithm === (v3 ? "avoid" : "formation");
       if (
         raw &&
-        saved.algorithm === (v3 ? "avoid" : "formation") &&
-        ["yard", "canyon", "grid", "slalom"].includes(scene.terrain)
+        ((fleet && (retired || scene.terrain === "slalom")) ||
+          (retired && saved.algorithm === "beacon" && !scene.ceiling?.enabled))
       ) {
         try {
-          const endpoint = "/api/demo/" + scene.terrain;
-          const version = v3
-            ? "?layout=3"
-            : localStorage.getItem("aero-layout-v2")
-              ? "?layout=2"
-              : "?original=true";
-          const original = await fetch(endpoint + version).then((r) =>
-            r.json(),
-          );
+          const version = !fleet
+            ? "?layout=4"
+            : v3
+              ? "?layout=3"
+              : localStorage.getItem("aero-layout-v2")
+                ? "?layout=2"
+                : "?original=true";
+          const original = await fetch(
+            "/api/demo/" + scene.terrain + version,
+          ).then((r) => r.json());
           if (!scene.ceiling) delete original.ceiling;
+          if (!("problem" in scene)) delete original.problem;
           if (JSON.stringify(scene) === JSON.stringify(original)) {
-            const updated = await fetch(endpoint);
+            const updated = await fetch("/api/demo/slalom");
             if (updated.ok) scene = await updated.json();
           }
         } catch {
@@ -163,7 +168,7 @@ export class Simulation {
         this.error(f.error);
         if (!this.cfg) {
           localStorage.removeItem("aero-scene");
-          fetch("/api/demo/canyon")
+          fetch("/api/demo/slalom")
             .then((r) => r.json())
             .then((s) => (this.pending = s));
         }

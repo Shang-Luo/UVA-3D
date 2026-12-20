@@ -2519,3 +2519,13 @@ button.hud.wheelToggle:hover {
     font-size: 11px;
   }
 }
+
+.problem-name {
+  max-width: min(30vw, 14em);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.setting input[aria-label="题目名称"] {
+  width: 68%;
+}

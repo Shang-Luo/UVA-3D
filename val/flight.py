@@ -22,7 +22,7 @@ from training.safety import (
     protect,
 )
 
-from .catalog import RANDOM, checkpoint_metadata, fixed_scene
+from .catalog import checkpoint_metadata, preview
 
 
 def compact(value):
@@ -82,7 +82,7 @@ class Network:
 
 class Flight(Env):
     def __init__(self, job, request, meta, network=None):
-        self.key, case, self.seed = job
+        self.key, self.seed = job
         self.network = network
         self.meta = meta
         self.safety = request.safety
@@ -90,9 +90,10 @@ class Flight(Env):
             network is not None if request.rate_limit is None else request.rate_limit
         )
         super().__init__(
-            case if case in RANDOM else "empty",
             max_steps=request.seconds * 10,
-            scene=fixed_scene(case, request.scene),
+            scene=request.problem.scene()
+            if request.problem
+            else preview(self.key, self.seed),
         )
         self.hidden = None
         self.frames = []

@@ -1,4 +1,4 @@
-import { Box3, Vector3 } from "three";
+import { Mesh } from "three";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
@@ -21,7 +21,6 @@ export class Replay {
   constructor(
     host: HTMLElement,
     private scene: Scene,
-    private name: string,
     private flight: Flight | undefined,
     setView: (v: View) => void,
   ) {
@@ -30,6 +29,17 @@ export class Replay {
     w.cameraMode = setView;
     this.unbind = w.keys.bind();
     w.setScene(scene);
+    // Spectator-only cutaway. The perimeter remains solid for physics and LiDAR.
+    scene.obstacles.forEach((o, i) => {
+      if (o.kind !== "box" || !o.id.startsWith("boundary-")) return;
+      w.objects[i].traverse((child) => {
+        if (!(child instanceof Mesh)) return;
+        child.material.transparent = true;
+        child.material.depthWrite = false;
+        child.material.opacity = 0.21;
+        child.castShadow = false;
+      });
+    });
     w.setLayer("paths", true);
     w.setLayer("trails", false);
     w.select = (index) => {
@@ -155,54 +165,7 @@ export class Replay {
     });
   }
   camera(view: View) {
-    const w = this.world,
-      scene = this.scene;
-    w.changeView(view);
-    if (view === "follow" || w.mapView) return;
-    const points = [
-      xyz(scene.drones[0].start),
-      ...scene.waypoints.map((p) => xyz(waypoint(p).position)),
-    ];
-    const bounds = new Box3().setFromPoints(points);
-    const center = bounds.getCenter(new Vector3());
-    const span = Math.max(
-      bounds.max.x - bounds.min.x,
-      bounds.max.z - bounds.min.z,
-      6,
-    );
-    const focus =
-      this.name === "challenge" ? new Vector3(0, 2, 36) : center.clone();
-    focus.y = Math.max(focus.y * 0.78, 1.5);
-    let eye = new Vector3(0.3, 0.7, 1);
-    let dist = span * 1.45;
-    if (view === "top") {
-      focus.copy(center);
-      eye.set(0, 1, 0.0001);
-      dist = span * 1.75;
-    } else if (this.name === "challenge") {
-      eye.set(0.7, 0.96, 1);
-      dist = 26;
-    } else if (scene.terrain === "canyon" || scene.terrain === "yard") {
-      eye.set(0.55, 0.48, 1);
-      dist = 15.2;
-    } else if (scene.terrain === "vertical") {
-      eye.set(1, 0.5, 0.3);
-      dist = 18;
-    } else if (scene.terrain === "grid" && scene.waypoints.length === 1) {
-      // Oblique view perpendicular to travel so the obstacle doesn't mask the aircraft.
-      eye.copy(points[1]).sub(points[0]);
-      eye.y = 0;
-      if (eye.length() < 0.01) eye.set(0, 0, 1);
-      eye.normalize().applyAxisAngle(new Vector3(0, 1, 0), Math.PI * 0.57);
-      eye.y = 0.77;
-      // The flight axis can be diagonal in world coordinates. Fit its true
-      // length and leave the side handles clear, including in the detail view.
-      dist = Math.max(span, points[0].distanceTo(points[1])) * 1.53;
-    }
-    w.orbit.target.copy(focus);
-    w.camera.position.copy(focus).add(eye.setLength(Math.max(10, dist)));
-    w.orbit.update();
-    w.dirty = true;
+    this.world.changeView(view);
   }
   zoom(factor: number) {
     this.world.zoom(factor);

@@ -53,6 +53,7 @@ import { useRouteChecks } from "./route-check";
 import { EditHistory, MAX_UNDO } from "./edit-history";
 import { cuboid } from "./container";
 import { flipRotation } from "./placement";
+import { checkProblem, fromScene, readProblem } from "./problem";
 import { Simulation, restoreScene } from "./client";
 import {
   LIMIT_KEY,
@@ -72,6 +73,7 @@ import {
   clock,
   names,
   terrains,
+  terrainName,
   layerNames,
   kinds,
   type Scene,
@@ -500,7 +502,8 @@ function App() {
   const recorder = useRef<MediaRecorder | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const left = useRef<HTMLElement>(null);
-  const [chooseTerrain, setTerrain] = useState<Scene["terrain"]>("canyon");
+  const [exportTitle, setExportTitle] = useState("");
+  const [chooseTerrain, setTerrain] = useState<keyof typeof terrains>("slalom");
   const i = Math.min(selected, (cfg?.drones.length ?? 1) - 1);
   const drone = cfg?.drones[i],
     d = frame?.drones[i];
@@ -697,8 +700,9 @@ function App() {
       setRouteDraft(undefined);
       setMapDraft(undefined);
       setCfg(s);
+      setExportTitle(s.problem?.title ?? terrainName(s.terrain));
       if (initial) {
-        log("已加载" + terrains[s.terrain]);
+        log("已加载" + (s.problem?.title ?? terrainName(s.terrain)));
         log("已初始化 " + s.drones.length + " 架无人机");
         log("传感器就绪", "success");
       }
@@ -1309,12 +1313,18 @@ function App() {
                 <div className="anchor">
                   <button className="hud" onClick={() => toggle("map")}>
                     <MapIcon />
-                    {terrains[cfg.terrain]}
+                    {cfg.problem ? (
+                      <span className="problem-name" title={cfg.problem.title}>
+                        {cfg.problem.title}
+                      </span>
+                    ) : (
+                      terrainName(cfg.terrain)
+                    )}
                     <ChevronDown />
                   </button>
                   {menu === "map" && (
                     <div className="menu">
-                      {(Object.keys(terrains) as Scene["terrain"][]).map(
+                      {(Object.keys(terrains) as (keyof typeof terrains)[]).map(
                         (k) => (
                           <button
                             key={k}
@@ -1863,15 +1873,8 @@ function App() {
                       (r) => r.json(),
                     );
                     replaceWorkspace();
-                    if (
-                      chooseTerrain === "slalom" ||
-                      chooseTerrain === "beacon" ||
-                      chooseTerrain === "vertical" ||
-                      chooseTerrain === "challenge"
-                    ) {
-                      go("sim");
-                      w.setLayer("paths", true);
-                    }
+                    go("sim");
+                    w.setLayer("paths", true);
                     apply(s, "已加载" + terrains[chooseTerrain], 0);
                     viewChange("orbit");
                   }}
@@ -1944,6 +1947,71 @@ function App() {
                           apply(s, "已请求加载场景", 0);
                         } catch {
                           setError("请导入有效的场景 JSON 文件。");
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+                <h4>单机题目</h4>
+                <p>
+                  题目只包含起点、禁飞高度、障碍物与航点。导入将替换当前场景，并使用单机信标导航。导出的
+                  JSON 可直接在测试模式验证。
+                </p>
+                <label className="split setting">
+                  题目名称
+                  <input
+                    aria-label="题目名称"
+                    maxLength={40}
+                    value={exportTitle}
+                    onChange={(e) => setExportTitle(e.target.value)}
+                  />
+                </label>
+                <div className="actions">
+                  <button
+                    className="sub"
+                    onClick={async () => {
+                      try {
+                        const { problem } = await checkProblem(
+                          fromScene(cfg, exportTitle, cfg.problem?.description),
+                        );
+                        jsonFile(problem, "AeroSwarm.aeromap");
+                      } catch (err) {
+                        setError(
+                          err instanceof Error ? err.message : "题目导出失败",
+                        );
+                      }
+                    }}
+                  >
+                    <Download />
+                    导出题目
+                  </button>
+                  <label className="sub">
+                    <Upload />
+                    导入题目
+                    <input
+                      hidden
+                      type="file"
+                      accept=".json"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (!file) return;
+                        try {
+                          const { scene, problem } = await readProblem(file);
+                          client.file = undefined;
+                          client.checkpoint = undefined;
+                          replaceWorkspace();
+                          go("sim");
+                          apply(
+                            { ...scene, algorithm: "beacon" },
+                            "已导入题目 · " + problem.title,
+                            0,
+                          );
+                          viewChange("orbit");
+                        } catch (err) {
+                          setError(
+                            err instanceof Error ? err.message : "题目导入失败",
+                          );
                         }
                       }}
                     />

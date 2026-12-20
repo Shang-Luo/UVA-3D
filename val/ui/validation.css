@@ -291,12 +291,6 @@
 .validation .case-title {
   padding: 12px var(--pad-v) 9px;
 }
-.validation .case-tabs {
-  margin: 0 var(--pad-v) 9px;
-}
-.validation .case-tabs button.sel {
-  color: #d0edea;
-}
 .scene-groups {
   padding: 0 10px 12px;
   overflow: auto;
@@ -566,12 +560,6 @@
   }
   .validation .flight-head .stepper {
     gap: 1px;
-  }
-  .validation .flight-head:has(.scene-tools input) .case-action span {
-    display: none;
-  }
-  .validation .flight-head:has(.scene-tools input) .case-action svg {
-    display: block;
   }
 }
 @media (max-width: 390px) {

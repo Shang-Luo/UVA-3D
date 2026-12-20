@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi import Request as HttpRequest
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -24,8 +24,11 @@ router = APIRouter()
 
 @router.get("/api/demo/{name}")
 def get_demo(
-    name: Terrain, original: bool = False, layout: Literal["2", "3", "4"] = "4"
+    name: Terrain, original: bool = False, layout: Literal["2", "3", "4"] | None = None
 ):
+    # Retired factory layouts are only used to recognise unmodified local saves.
+    if not original and layout is None and name in {"canyon", "grid", "yard"}:
+        raise HTTPException(404, "旧版场景已从预设移除")
     return demo(name, original=original, previous=layout == "2", fleet=layout == "3")
 
 
@@ -110,7 +113,7 @@ async def stream(ws: WebSocket):
     await ws.accept()
     view = ws.scope["route"].path == "/ws/view"
     library = getattr(ws.app.state, "models", None) if view else None
-    engine = Engine(demo())
+    engine = Engine(demo("slalom"))
     try:
         while True:
             raw = await ws.receive_text()

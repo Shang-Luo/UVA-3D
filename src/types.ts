@@ -49,8 +49,9 @@ export const phases = {
 export type FlightCeiling = { enabled: boolean; height: number };
 export const defaultCeiling: FlightCeiling = { enabled: false, height: 6 };
 export type Scene = {
+  problem?: { title: string; description: string } | null;
   ceiling?: FlightCeiling;
-  terrain: keyof typeof terrains;
+  terrain: keyof typeof terrains | "grid" | "canyon" | "yard";
   obstacles: Obstacle[];
   drones: Drone[];
   waypoints: (V | Waypoint)[];
@@ -106,14 +107,16 @@ export type Frame = {
 export type Mode = "sim" | "map" | "route";
 export type View = "orbit" | "top" | "overview" | "follow" | "front";
 export const terrains = {
-  canyon: "峡谷试验场",
-  grid: "空白网格",
-  yard: "物流园区",
   slalom: "错列墙避障",
   beacon: "单机信标导航",
   vertical: "高低穿越",
   challenge: "极限障碍长廊",
 };
+export function terrainName(key: Scene["terrain"]) {
+  return Object.hasOwn(terrains, key)
+    ? terrains[key as keyof typeof terrains]
+    : "自定义地图";
+}
 export const kinds = {
   box: "长方体",
   column: "圆柱体",

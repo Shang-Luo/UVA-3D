@@ -13,7 +13,6 @@ export type Algorithm = {
   stage?: string;
   experiment_d?: boolean;
   error?: string;
-  validation?: { label: string; stage: string; count: number; seed: number };
 };
 
 export function modelInfo(a: Algorithm) {

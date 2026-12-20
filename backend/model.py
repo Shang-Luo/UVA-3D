@@ -138,7 +138,19 @@ class FlightCeiling(Model):
         return self.height if self.enabled else inf
 
 
+class ProblemInfo(Model):
+    title: str = Field(min_length=1, max_length=40)
+    description: str = Field(default="", max_length=200)
+
+    @model_validator(mode="after")
+    def valid_title(self):
+        if not self.title.strip() or not self.title.isprintable():
+            raise ValueError("题目名称不能为空或含控制字符")
+        return self
+
+
 class Scene(Model):
+    problem: ProblemInfo | None = None
     terrain: Terrain = "canyon"
     drones: list[Aircraft] = Field(min_length=1, max_length=24)
     obstacles: list[Obstacle] = Field(max_length=100)

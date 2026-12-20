@@ -857,6 +857,39 @@ export class World {
       target.set(0, 4, 0);
       this.camera.position.set(0, 6, 20);
     }
+    if (
+      this.cfg?.terrain === "grid" &&
+      this.cfg.ceiling?.enabled &&
+      (view === "orbit" || view === "top")
+    ) {
+      // Both imported and generated problems can be far from the map origin.
+      const points = [
+        xyz(this.cfg.drones[0].start),
+        ...this.cfg.waypoints.map((p) => xyz(waypoint(p).position)),
+      ];
+      const area = new T.Box3().setFromPoints(points);
+      area.getCenter(target);
+      target.y = Math.max(1.5, target.y);
+      const length = area.getSize(new T.Vector3()).length();
+      const eye = new T.Vector3(0, 1, 0.0001);
+      if (view === "orbit") {
+        eye.copy(points.at(-1)!).sub(points[0]);
+        eye.y = 0;
+        if (eye.lengthSq() < 0.01) eye.set(1, 0, 0);
+        const cargo = this.cfg.obstacles.some((o) => o.kind === "container");
+        // Keep the entrance of a long tunnel in view from the launch side.
+        eye
+          .normalize()
+          .applyAxisAngle(
+            new T.Vector3(0, 1, 0),
+            (cargo ? -0.84 : -0.72) * Math.PI,
+          );
+        eye.y = cargo ? 0.42 : 0.8;
+      }
+      this.camera.position
+        .copy(target)
+        .add(eye.setLength(Math.max(21, length * 1.3 + 4)));
+    }
     if (this.mapView && view !== "overview" && view !== "follow") {
       const offset = this.camera.position.clone().sub(target).setLength(21);
       target.copy(this.vehicles[this.selected].position);

@@ -766,7 +766,7 @@ export function Algorithms({
               <pre>{file.code}</pre>
             </details>
           ) : (
-            <p>请导入单个 .py 文件。可下载示例，在「空白网格」试飞。</p>
+            <p>请导入单个 .py 文件。可下载示例，在「测试模式」中验证。</p>
           ))}
         {algo !== "pt" && (
           <details className="apiHelp">
@@ -790,7 +790,7 @@ def step(state):
     v = [x / k, y / k, z / k]
     return {d["id"]: {"velocity": v}}`}</pre>
             <p>
-              上例只跟踪单机信标。请在空白网格试飞。可下载「航点示例」查看雷达刹停逻辑。
+              上例只跟踪单机信标。可在「直线飞行」中试飞。可下载「航点示例」查看雷达刹停逻辑。
             </p>
             <p>
               beacon 包含相对机身的 relative、类型 kind 和范围半径

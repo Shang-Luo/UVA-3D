@@ -1,3 +1,4 @@
+import type { Problem, LoadedProblem } from "../../src/problem";
 import type { Algorithm } from "../../src/checkpoints";
 export type { Algorithm } from "../../src/checkpoints";
 import type { Scene, V } from "../../src/types";
@@ -129,9 +130,7 @@ export function locate(samples: Sample[], t: number) {
 
 export type Catalog = {
   algorithms: Algorithm[];
-  random: Record<string, string>;
-  presets: Record<string, string>;
-  extra: Record<string, string>;
+  cases: { id: string; label: string; note: string }[];
 };
 export type Settings = {
   parallel: number;
@@ -145,16 +144,15 @@ export type Job = Settings & {
   algorithm: string;
   browser_name?: string;
   scope: string;
-  scene?: Scene;
+  problem?: Problem;
 };
 export type Scenario = {
   id: string;
   label: string;
   count: number;
   seed: number;
-  course: string;
-  fixed: boolean;
-  extra: boolean;
+  note: string;
+  imported: boolean;
 };
 export type ModelSnapshot = {
   t: number;
@@ -190,43 +188,23 @@ export async function get<T>(url: string, signal?: AbortSignal): Promise<T> {
 }
 export function scenarios(
   catalog: Catalog,
-  model: Algorithm,
   opt: Settings,
+  custom?: LoadedProblem,
 ): Scenario[] {
-  const groups: Scenario[] = [];
-  for (const [id, label] of Object.entries(catalog.random))
-    groups.push({
-      id,
-      label,
-      count: opt.count,
-      seed: opt.seed,
-      course: id,
-      fixed: false,
-      extra: false,
-    });
-  const v = model.validation;
-  if (v)
-    groups.push({
-      id: "validation",
-      label: v.label,
-      count: v.count,
-      seed: v.seed,
-      course: v.stage,
-      fixed: false,
-      extra: false,
-    });
-  for (const [id, label] of Object.entries({
-    ...catalog.presets,
-    ...catalog.extra,
-  }))
-    groups.push({
-      id,
-      label,
+  const groups = catalog.cases.map((c) => ({
+    ...c,
+    count: opt.count,
+    seed: opt.seed,
+    imported: false,
+  }));
+  if (custom)
+    groups.unshift({
+      id: custom.id,
+      label: custom.problem.title,
+      note: custom.problem.description || "",
       count: 1,
       seed: opt.seed,
-      course: id,
-      fixed: true,
-      extra: id in catalog.extra,
+      imported: true,
     });
   return groups;
 }

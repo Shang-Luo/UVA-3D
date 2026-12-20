@@ -16,17 +16,9 @@ from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import ValidationError
 
-from .catalog import (
-    EXTRA,
-    HERE,
-    MAX_SEED,
-    PRESETS,
-    RANDOM,
-    Request,
-    plan,
-    preview,
-)
+from .catalog import HERE, MAX_SEED, Request, plan, preview
 from .parallel import policy_bytes, simulator
+from .problems import CASES, Problem
 from .weights import install
 
 LOG = logging.getLogger("uvicorn.error")
@@ -127,14 +119,14 @@ async def evaluate(send, request, library, runs, incoming):
         )
     if request.rate_limit is None:
         request.rate_limit = network is not None
-    jobs = plan(request, meta)
+    jobs = plan(request)
     run_id = uuid4().hex
     target = runs / run_id
     target.mkdir(parents=True, exist_ok=False)
     manifest = {
         "id": run_id,
         "algorithm": meta,
-        "config": request.model_dump(exclude={"scene", "browser_name"}),
+        "config": request.model_dump(exclude={"problem", "browser_name"}),
         "total": len(jobs),
         "rows": [],
     }
@@ -164,7 +156,7 @@ async def evaluate(send, request, library, runs, incoming):
         nonlocal completed
         async with simulator(request, meta, network, weights, width) as tick:
             for index, job in pending:
-                key, _, seed = job
+                key, seed = job
                 if (
                     path
                     and not network
@@ -283,10 +275,15 @@ def register(app, folder, runs):
     def catalog():
         return {
             "algorithms": library.catalog(),
-            "random": RANDOM,
-            "presets": PRESETS,
-            "extra": EXTRA,
+            "cases": [
+                {"id": key, "label": label, "note": note}
+                for key, (label, note) in CASES.items()
+            ],
         }
+
+    @app.post("/val/api/problem")
+    def problem(data: Problem):
+        return {"id": data.key, "scene": data.scene(), "problem": data}
 
     @app.get("/val/api/preview/{case}")
     def layout(case: str, seed: int = 9000000):

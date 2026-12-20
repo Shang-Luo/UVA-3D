@@ -1,6 +1,5 @@
 import { type ReactNode, useRef, useState, useEffect } from "react";
 import {
-  Activity,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -14,17 +13,16 @@ import {
   Clock3,
   Code2,
   Cpu,
-  Cylinder,
   Download,
   FileCode2,
+  FileJson2,
+  PanelLeftClose,
+  PanelsLeftBottom,
+  Columns2,
   Flag,
-  Grid3X3,
   Layers,
   LoaderCircle,
-  Mountain,
-  Plane,
   Play,
-  Radar,
   RefreshCw,
   Route,
   ScanLine,
@@ -56,41 +54,23 @@ import {
 } from "../../src/checkpoints";
 
 export const icons: Record<string, typeof Box> = {
-  empty: Box,
-  pillar: Cylinder,
-  gate: ScanLine,
-  forest: Trees,
-  scripted: Plane,
-  validation: CircleCheck,
-  canyon: Mountain,
-  yard: Warehouse,
-  slalom: Route,
-  beacon: Radar,
-  vertical: Layers,
-  challenge: Waypoints,
-  grid: Grid3X3,
-  speed: Activity,
-  editor: Flag,
+  straight: ArrowRight,
+  wall: Route,
+  over_under: Layers,
+  gate_one: ScanLine,
+  gate_pair: Columns2,
+  gate_offset: PanelsLeftBottom,
+  bamboo: Trees,
+  container_portal: Warehouse,
+  gate_forest: PanelLeftClose,
+  mission: Waypoints,
 };
 
-const variations: Record<string, string> = {
-  empty: "无障碍，起终点水平距离为 4–14 m。",
-  pillar: "单柱的直径为 1.3–2.2 m，每局改变柱子相对航线的位置。",
-  gate: "门宽为 2.4–3.4 m，门心向航线左侧或右侧偏移 1.4–2.8 m。",
-  forest:
-    "4 排共 20 根柱子，位置、直径和高度随种子变化。航程水平距离为 22–26 m。",
-  scripted:
-    "另一架无人机从左侧或右侧横穿，也可能迎面飞来。双方的飞行高度也会变化。",
-};
 function scenarioNote(group: Scenario) {
-  if (group.fixed) return "固定地图，只运行 1 个测试点。";
-  const source = group.id === "validation" ? "模型验证集" : "随机场景";
   return (
-    source +
-    "从种子 " +
-    group.seed +
-    " 起，每个编号递增 1。" +
-    variations[group.course]
+    (group.imported
+      ? "导入的固定题目，单独验证 1 局。"
+      : "种子从 " + group.seed + " 起逐局递增。") + group.note
   );
 }
 
@@ -107,7 +87,7 @@ export function Parameters({
     <div className="params">
       {(
         [
-          ["count", "随机场景回合数", 1, 100, "局"],
+          ["count", "每题测试点数", 1, 100, "局"],
           ["seconds", "单局时限", 1, 300, "秒"],
           ["seed", "初始种子", 0, 2147483547, ""],
         ] as const
@@ -139,7 +119,7 @@ export function Parameters({
           </span>
         </label>
       ))}
-      <p>每个随机场景从初始种子连续取样。平台预设各运行 1 局。</p>
+      <p>内置题目按种子连续取样。导入题目单独验证 1 局。</p>
     </div>
   );
 }
@@ -355,6 +335,8 @@ export function LeftPanel({
   select,
   refresh,
   openFile,
+  saveProblem,
+  removeProblem,
   importing,
   locked,
   groups,
@@ -381,6 +363,8 @@ export function LeftPanel({
   select: (a: Algorithm) => void;
   refresh: () => void;
   openFile: (file: File) => void;
+  saveProblem?: () => void;
+  removeProblem: () => void;
   importing: boolean;
   locked: boolean;
   groups: Scenario[];
@@ -397,7 +381,7 @@ export function LeftPanel({
   settings: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const [fold, setFold] = useState<string>();
+  const [fold, setFold] = useState<string | undefined>(group.id);
   const current = busy ? (progress?.active ?? []) : [];
   const list = useRef<HTMLDivElement>(null);
   const now = groups.find((g) => g.id === progress?.case);
@@ -409,13 +393,11 @@ export function LeftPanel({
     done + current.reduce((sum, t) => sum + t.time / options.seconds, 0),
   );
   const ratio = (100 * progressValue) / n;
-  const [tab, setTab] = useState<boolean | null>(null);
-  const fixed = tab ?? group.fixed;
+  const problemInput = useRef<HTMLInputElement>(null);
   const initialList = useRef(true);
   const selectedRows = results[group.id] ?? [];
   useEffect(() => {
-    setFold(undefined);
-    setTab(null);
+    if (batch) setFold(undefined);
   }, [batch]);
   useEffect(() => {
     if (panel !== "tests") return;
@@ -445,7 +427,7 @@ export function LeftPanel({
       list.current.scrollTop +=
         first.getBoundingClientRect().top - viewport.top;
     }
-  }, [fixed, group.id, fold, group.count, batch, panel]);
+  }, [group.id, fold, group.count, batch, panel]);
   const closeButton = (
     <button className="mobile-dismiss" onClick={close} aria-label="收起场景">
       <X />
@@ -650,7 +632,7 @@ export function LeftPanel({
         </section>
         <div className="case-title">
           <h3>测试点</h3>
-          {activeSeed !== undefined && !group.fixed && (
+          {activeSeed !== undefined && !group.imported && (
             <small>种子 {activeSeed}</small>
           )}
         </div>
@@ -679,7 +661,7 @@ export function LeftPanel({
             onClick={() => run("all")}
             aria-label="全部验证"
           >
-            <Play fill="currentColor" /> 全部验证<span>{total} 局</span>
+            <Play fill="currentColor" /> 全部验证<span>内置 {total} 局</span>
           </button>
         )}
         <RunSettings {...{ options, configure, locked }} />
@@ -691,94 +673,122 @@ export function LeftPanel({
           <SlidersHorizontal />
         </button>
       </div>
-      <div className="case-tabs tabs">
-        <button className={!fixed ? "sel" : ""} onClick={() => setTab(false)}>
-          随机场景
+      <div className="problem-files">
+        <input
+          hidden
+          ref={problemInput}
+          type="file"
+          accept=".json"
+          aria-label="题目文件"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) openFile(file);
+          }}
+        />
+        <button
+          disabled={locked}
+          onClick={() => problemInput.current?.click()}
+          title="选择单机题目 JSON"
+        >
+          <FileJson2 />
+          导入题目
         </button>
-        <button className={fixed ? "sel" : ""} onClick={() => setTab(true)}>
-          平台预设
+        <button
+          disabled={locked || !saveProblem}
+          onClick={saveProblem}
+          title="将当前选中的测试点导出为题目 JSON"
+        >
+          <Download />
+          导出题目
         </button>
       </div>
       <div className="scene-groups" ref={list}>
-        {groups
-          .filter((g) => g.fixed === fixed)
-          .map((g) => {
-            const Icon = icons[g.id] ?? Box;
-            const selected = g.id === group.id;
-            const expanded = selected && fold !== g.id;
-            const rows = results[g.id] ?? [];
-            const passed = rows.filter((r) => r.success).length;
-            const running = runningSeeds(g);
-            function openGroup() {
-              setFold(undefined);
-              if (!selected) pick(g);
-            }
-            const working =
-              busy && (running.size > 0 || progress?.scope === g.id);
-            return (
-              <div className={"group" + (selected ? " chosen" : "")} key={g.id}>
-                {g.id === "speed" && (
-                  <div className="extra-title">单独验证</div>
-                )}
-                <div className="group-line">
+        {groups.map((g) => {
+          const Icon = icons[g.id] ?? Flag;
+          const selected = g.id === group.id;
+          const expanded = selected && fold !== g.id;
+          const rows = results[g.id] ?? [];
+          const passed = rows.filter((r) => r.success).length;
+          const running = runningSeeds(g);
+          function openGroup() {
+            setFold(undefined);
+            if (!selected) pick(g);
+          }
+          const working =
+            busy && (running.size > 0 || progress?.scope === g.id);
+          return (
+            <div className={"group" + (selected ? " chosen" : "")} key={g.id}>
+              {g.imported && (
+                <div className="imported-title">
+                  导入题目 · 单独验证
                   <button
-                    className="group-head"
-                    aria-label={g.label}
-                    title={scenarioNote(g)}
-                    aria-expanded={expanded}
-                    onClick={() => {
-                      if (selected) setFold(expanded ? g.id : undefined);
-                      else openGroup();
-                    }}
+                    aria-label="移除导入题目"
+                    title="移除导入题目"
+                    disabled={locked}
+                    onClick={removeProblem}
                   >
-                    <Icon />
-                    <span>{g.label}</span>
-                    <small
-                      className={
-                        rows.length && passed !== rows.length ? "bad" : ""
-                      }
-                    >
-                      {rows.length
-                        ? passed + "/" + rows.length
-                        : g.count + " 局"}
-                    </small>
-                    {expanded ? <ChevronDown /> : <ChevronRight />}
-                  </button>
-                  <SceneButton
-                    group={g}
-                    completed={rows.length === g.count}
-                    disabled={disabled}
-                    running={working}
-                    run={run}
-                  />
-                  <button
-                    className="open-detail"
-                    aria-label={g.label + "详情"}
-                    title={"查看" + g.label + "的测试点"}
-                    onClick={() => {
-                      // Opening a detail page selects its environment, not a replay.
-                      // Keep the drawer on screen on narrow devices.
-                      openGroup();
-                      navigate("detail");
-                    }}
-                  >
-                    详情
-                    <ArrowUpRight />
+                    <X />
                   </button>
                 </div>
-                {expanded && (
-                  <TrialGrid
-                    group={g}
-                    rows={rows}
-                    activeSeed={activeSeed}
-                    running={running}
-                    pick={pick}
-                    detail={false}
-                  />
-                )}
+              )}
+              <div className="group-line">
+                <button
+                  className="group-head"
+                  aria-label={g.label}
+                  title={scenarioNote(g)}
+                  aria-expanded={expanded}
+                  onClick={() => {
+                    if (selected) setFold(expanded ? g.id : undefined);
+                    else openGroup();
+                  }}
+                >
+                  <Icon />
+                  <span>{g.label}</span>
+                  <small
+                    className={
+                      rows.length && passed !== rows.length ? "bad" : ""
+                    }
+                  >
+                    {rows.length ? passed + "/" + rows.length : g.count + " 局"}
+                  </small>
+                  {expanded ? <ChevronDown /> : <ChevronRight />}
+                </button>
+                <SceneButton
+                  group={g}
+                  completed={rows.length === g.count}
+                  disabled={disabled}
+                  running={working}
+                  run={run}
+                />
+                <button
+                  className="open-detail"
+                  aria-label={g.label + "详情"}
+                  title={"查看" + g.label + "的测试点"}
+                  onClick={() => {
+                    // Opening a detail page selects its environment, not a replay.
+                    // Keep the drawer on screen on narrow devices.
+                    openGroup();
+                    navigate("detail");
+                  }}
+                >
+                  详情
+                  <ArrowUpRight />
+                </button>
               </div>
-            );
-          })}
+              {expanded && (
+                <TrialGrid
+                  group={g}
+                  rows={rows}
+                  activeSeed={activeSeed}
+                  running={running}
+                  pick={pick}
+                  detail={false}
+                />
+              )}
+            </div>
+          );
+        })}
       </div>
       <div className="branch">
         <Code2 />
@@ -812,7 +822,7 @@ export function Summary({
   const rows =
     progress?.scope === "all"
       ? Object.entries(results).flatMap(([k, v]) =>
-          k === "speed" || k === "editor" ? [] : v,
+          k.startsWith("user-") ? [] : v,
         )
       : (results[group.id] ?? []);
   const n = progress?.scope === "all" ? total : group.count;
@@ -896,6 +906,8 @@ export function Summary({
           <dd>{scene?.drones.length ?? "—"} 架</dd>
           <dt>障碍物</dt>
           <dd>{scene?.obstacles.length ?? "—"} 个</dd>
+          <dt>禁飞高度</dt>
+          <dd>{scene?.ceiling?.height ?? "—"} m</dd>
           <dt>任务航点</dt>
           <dd>{scene?.waypoints.length ?? "—"} 个</dd>
           <dt>程序干预</dt>
@@ -936,6 +948,10 @@ export function Report({
   const all = groups.flatMap((g) =>
     [...(results[g.id] ?? [])].sort((a, b) => a.seed - b.seed),
   );
+  function csvTitle(title: string) {
+    const safe = /^[=+@-]/.test(title.trim()) ? "'" + title : title;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  }
   function csv() {
     const table = [
       [
@@ -954,7 +970,7 @@ export function Report({
         "回合索引",
       ],
       ...all.map((r) => [
-        groups.find((g) => g.id === r.case)!.label,
+        csvTitle(groups.find((g) => g.id === r.case)!.label),
         r.seed,
         verdict(r),
         outcome(r),
