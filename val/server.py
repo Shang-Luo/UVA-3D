@@ -149,7 +149,7 @@ async def evaluate(send, request, library, runs, incoming):
     weights = await asyncio.to_thread(policy_bytes, network) if width > 1 else None
     completed = 0
 
-    async def progress(current):
+    async def progress(current, snapshot=None):
         await send(
             {
                 "type": "progress",
@@ -157,6 +157,7 @@ async def evaluate(send, request, library, runs, incoming):
                 "done": completed,
                 "total": total,
                 "active": list(active.values()),
+                **({"snapshot": snapshot} if snapshot is not None else {}),
             }
         )
 
@@ -174,7 +175,7 @@ async def evaluate(send, request, library, runs, incoming):
                 current = {"index": index, "case": key, "seed": seed, "time": 0}
                 active[slot] = current
                 await progress(current)
-                state, _, _ = await tick(job=job)
+                state, _, _, _ = await tick(job=job)
                 updated = monotonic()
                 async with controller(
                     send, path, network, incoming[slot], slot
@@ -183,13 +184,15 @@ async def evaluate(send, request, library, runs, incoming):
                         commands = (
                             await step(state) if step and state is not None else None
                         )
-                        state, elapsed, trace = await tick(commands=commands)
+                        state, elapsed, trace, snapshot = await tick(commands=commands)
                         if trace is not None:
                             break
-                        if monotonic() - updated >= 0.18:
+                        if snapshot is not None or (
+                            network is None and monotonic() - updated >= 0.18
+                        ):
                             updated = monotonic()
                             current["time"] = elapsed
-                            await progress(current)
+                            await progress(current, snapshot)
                 row = {**trace["stats"], "run": run_id, "index": index}
                 await asyncio.to_thread(store, target / f"{index}.json", trace)
                 del trace

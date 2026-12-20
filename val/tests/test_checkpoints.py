@@ -1,5 +1,6 @@
 """Exercise web imports without distributing any actual training results."""
 
+import base64
 import io
 import tempfile
 import unittest
@@ -167,15 +168,30 @@ class CheckpointTests(unittest.TestCase):
                     }
                 )
                 trajectories = {}
+                live = {}
                 while True:
                     message = ws.receive_json()
                     self.assertNotEqual(message["type"], "error", message)
+                    if "snapshot" in message:
+                        snap = message["snapshot"]
+                        self.assertEqual(message["type"], "progress")
+                        live.setdefault(message["seed"], []).append(snap)
                     if message["type"] == "result":
                         row = message["row"]
                         trace = self.client.get(
                             f"/val/api/run/{row['run']}/{row['index']}.json"
                         ).json()
                         trajectories[row["seed"]] = trace["frames"]
+                        self.assertIn(row["seed"], live)
+                        for snap in live[row["seed"]]:
+                            i = round(snap["t"] * 10)
+                            source, result = trace["frames"][i : i + 2]
+                            self.assertEqual(
+                                snap["scan"], trace["scans"][source["scan"]]
+                            )
+                            self.assertEqual(snap["hits"], source["hits"])
+                            self.assertEqual(snap["decision"], result["decision"])
+                            self.assertEqual(snap["executed"], result["executed"])
                     if message["type"] == "complete":
                         break
             self.assertEqual(len(trajectories), 3)
@@ -183,6 +199,45 @@ class CheckpointTests(unittest.TestCase):
 
         self.assertEqual(simulate(1), simulate(2))
         self.assertFalse(list(self.folder.rglob("*.pt")))
+
+    def test_activation_trace_matches_policy_and_does_not_change_actions(self):
+        import torch
+
+        from val.catalog import Request
+        from val.flight import Flight, Network, activation
+
+        for kind, width in (("teacher", 128), ("student", 64), ("no_gru", 128)):
+            with self.subTest(model=kind):
+                net = Network(io.BytesIO(checkpoint(kind)))
+                req = Request(algorithm="test", scope="forest")
+                f = Flight(("forest", "forest", 9000000), req, {}, net)
+                inputs = f.observation
+                without_trace, state, details = net.predict(inputs, None, record=False)
+                self.assertFalse(details)
+                with torch.inference_mode():
+                    expected = net.model(
+                        net.tensor({k: v[:, None] for k, v in inputs.items()}, "cpu")
+                    )
+                f.advance()
+                np.testing.assert_array_equal(f.hidden.numpy(), state.numpy())
+                decision = f.frames[1]["decision"]
+                np.testing.assert_allclose(
+                    decision["action"], without_trace[0], atol=1e-5
+                )
+                self.assertAlmostEqual(
+                    decision["risk"], expected["risk_logit"].sigmoid().item(), 5
+                )
+                for name, field in (("lidar", "z_lidar"), ("temporal", "h_seq")):
+                    layer = decision["activations"][name]
+                    codes = np.frombuffer(base64.b64decode(layer["i8"]), dtype=np.int8)
+                    self.assertEqual(len(codes), width)
+                    self.assertGreater(layer["peak"], 0)
+                    np.testing.assert_allclose(
+                        codes * (layer["peak"] / 127),
+                        expected[field][0, 0].numpy(),
+                        atol=layer["peak"] / 254 + 1e-6,
+                    )
+        self.assertEqual(activation(torch.zeros(8))["peak"], 0)
 
     def test_model_ids_cannot_select_arbitrary_paths_or_python(self):
         (self.folder / "test.py").write_text("raise AssertionError()")

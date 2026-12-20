@@ -1,6 +1,9 @@
 import { type ReactNode, useRef, useState, useEffect } from "react";
 import {
   Activity,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
   ArrowDownToLine,
   Box,
   ChartNoAxesCombined,
@@ -251,7 +254,98 @@ function RunSettings({
   );
 }
 
+export type Panel = "setup" | "tests" | "detail";
+
+function TrialGrid({
+  group,
+  rows,
+  activeSeed,
+  running,
+  detail,
+  pick,
+}: {
+  group: Scenario;
+  rows: RecordRow[];
+  activeSeed?: number;
+  running: Set<number>;
+  detail: boolean;
+  pick: (group: Scenario, row?: RecordRow, seed?: number) => void;
+}) {
+  const bySeed = new Map(rows.map((r) => [r.seed, r]));
+  const passed = rows.filter((r) => r.success).length;
+  return (
+    <div className="result-block">
+      <div className="cells">
+        {Array.from({ length: group.count }, (_, i) => {
+          const seed = group.seed + i;
+          const r = bySeed.get(seed);
+          const active = running.has(seed);
+          const state = r
+            ? r.success
+              ? "pass"
+              : r.collision
+                ? "fail"
+                : r.timeout
+                  ? "timeout"
+                  : "other"
+            : active
+              ? "current"
+              : "pending";
+          const status = r
+            ? verdict(r) + " · " + outcome(r)
+            : active
+              ? "验证中"
+              : "待验证";
+          const label = "第 " + (i + 1) + " 局 · " + status;
+          return (
+            <button
+              key={seed}
+              className={"square " + state}
+              aria-label={label}
+              aria-pressed={seed === activeSeed}
+              title={
+                label +
+                " · 种子 " +
+                seed +
+                (r ? " · " + r.time.toFixed(2) + " s" : " · 预览地图")
+              }
+              onClick={() => pick(group, r, seed)}
+            >
+              <span>{pad(i + 1)}</span>
+              {r ? (
+                <b>{verdict(r)}</b>
+              ) : active ? (
+                <LoaderCircle className="spin" />
+              ) : null}
+              {detail && <small>{r ? r.time.toFixed(2) + " s" : status}</small>}
+            </button>
+          );
+        })}
+      </div>
+      <div className="cell-caption">
+        <span title="通过">
+          <i />
+          AC {passed}
+        </span>
+        <span title="碰撞">
+          <i />
+          WA {rows.filter((r) => r.collision).length}
+        </span>
+        <span title="超时">
+          <i />
+          TLE {rows.filter((r) => r.timeout).length}
+        </span>
+        <span>
+          {rows.length} / {group.count}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function LeftPanel({
+  panel,
+  navigate,
   batch,
   guard,
   options,
@@ -266,7 +360,7 @@ export function LeftPanel({
   groups,
   group,
   results,
-  active,
+  activeSeed,
   pick,
   total,
   run,
@@ -276,6 +370,8 @@ export function LeftPanel({
   close,
   settings,
 }: {
+  panel: Panel;
+  navigate: (mode: Panel) => void;
   batch: number;
   guard: ReactNode;
   options: Settings;
@@ -290,8 +386,8 @@ export function LeftPanel({
   groups: Scenario[];
   group: Scenario;
   results: Results;
-  active?: RecordRow;
-  pick: (g: Scenario, r?: RecordRow) => void;
+  activeSeed?: number;
+  pick: (g: Scenario, r?: RecordRow, seed?: number) => void;
   total: number;
   run: (scope: string) => void;
   stop: () => void;
@@ -316,16 +412,18 @@ export function LeftPanel({
   const [tab, setTab] = useState<boolean | null>(null);
   const fixed = tab ?? group.fixed;
   const initialList = useRef(true);
+  const selectedRows = results[group.id] ?? [];
   useEffect(() => {
     setFold(undefined);
     setTab(null);
   }, [batch]);
   useEffect(() => {
+    if (panel !== "tests") return;
     // On first visit show the list from its beginning, even when a long
     // default group is expanded below the fold.
     if (initialList.current) {
       initialList.current = false;
-      if (!active) return;
+      if (!selectedRows.length) return;
     }
     const chosen = list.current?.querySelector<HTMLElement>(".chosen");
     if (!chosen || !list.current || fold === group.id) return;
@@ -347,117 +445,228 @@ export function LeftPanel({
       list.current.scrollTop +=
         first.getBoundingClientRect().top - viewport.top;
     }
-  }, [fixed, group.id, fold, group.count, batch]);
-  return (
-    <aside className="case-panel">
-      <div className="algorithms">
-        <div className="field-label">
-          验证算法
-          <button
-            disabled={locked}
-            aria-label="刷新算法"
-            title="刷新已导入的模型和本机算法"
-            onClick={refresh}
-          >
-            <RefreshCw />
-          </button>
-          <button
-            className="mobile-dismiss"
-            onClick={close}
-            aria-label="收起场景"
-          >
-            <X />
-          </button>
+  }, [fixed, group.id, fold, group.count, batch, panel]);
+  const closeButton = (
+    <button className="mobile-dismiss" onClick={close} aria-label="收起场景">
+      <X />
+    </button>
+  );
+  if (panel === "setup")
+    return (
+      <aside className="case-panel setup-panel" aria-label="环境设置">
+        <div className="panel-bar">
+          <SlidersHorizontal />
+          <h2>环境设置</h2>
+          {closeButton}
         </div>
-        <div className="source" title={model.name}>
-          {model.kind === "pt" ? <Cpu /> : <FileCode2 />}
-          <div>
-            <strong title={model.name}>{model.name}</strong>
-            <small>
-              {model.error
-                ? "无法加载"
-                : model.kind === "pt"
-                  ? modelInfo(model)
-                  : model.kind === "browser"
-                    ? "浏览器 · Pyodide"
-                    : model.example
-                      ? "内置示例 · 信标直飞"
-                      : "本机 · Python"}
-            </small>
+        <div className="algorithms">
+          <div className="field-label">
+            验证算法
+            <button
+              disabled={locked}
+              aria-label="刷新算法"
+              title="刷新已导入的模型和本机算法"
+              onClick={refresh}
+            >
+              <RefreshCw />
+            </button>
           </div>
-          <ChevronDown />
-          <select
-            aria-label="验证算法"
-            value={model.id}
-            disabled={locked}
-            onChange={(e) =>
-              select(models.find((m) => m.id === e.currentTarget.value)!)
-            }
-          >
-            {models.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.kind === "pt" ? modelOption(a) : a.name}
-                {a.kind === "browser"
-                  ? "（浏览器）"
-                  : a.example
-                    ? "（示例）"
-                    : ""}
-              </option>
-            ))}
-          </select>
+          <div className="source" title={model.name}>
+            {model.kind === "pt" ? <Cpu /> : <FileCode2 />}
+            <div>
+              <strong title={model.name}>{model.name}</strong>
+              <small>
+                {model.error
+                  ? "无法加载"
+                  : model.kind === "pt"
+                    ? modelInfo(model)
+                    : model.kind === "browser"
+                      ? "浏览器 · Pyodide"
+                      : model.example
+                        ? "内置示例 · 信标直飞"
+                        : "本机 · Python"}
+              </small>
+            </div>
+            <ChevronDown />
+            <select
+              aria-label="验证算法"
+              value={model.id}
+              disabled={locked}
+              onChange={(e) =>
+                select(models.find((m) => m.id === e.currentTarget.value)!)
+              }
+            >
+              {models.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.kind === "pt" ? modelOption(a) : a.name}
+                  {a.kind === "browser"
+                    ? "（浏览器）"
+                    : a.example
+                      ? "（示例）"
+                      : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="upload-row">
+            <button
+              onClick={() => input.current?.click()}
+              disabled={locked}
+              title="点击选择或直接拖入 .py 文件"
+            >
+              <Upload />
+              导入 .py
+            </button>
+            <CheckpointButton
+              loading={importing}
+              disabled={locked}
+              openFile={openFile}
+            />
+            <a href="./api/example" download="example.py" title="下载示例算法">
+              <ArrowDownToLine />
+              示例
+            </a>
+            <input
+              ref={input}
+              aria-label="选择 Python 文件"
+              type="file"
+              hidden
+              accept=".py"
+              onChange={(e) => {
+                const f = e.currentTarget.files?.[0];
+                if (f) openFile(f);
+                e.currentTarget.value = "";
+              }}
+            />
+          </div>
+          {importing && (
+            <small className="pt-note" role="status">
+              正在检查模型结构和权重…
+            </small>
+          )}
+          {!importing && model.kind === "pt" && !model.error && (
+            <small className="pt-note">
+              {model.imported ? "服务内存" : "本机文件"} ·{" "}
+              {model.sha256.slice(0, 8)}
+              {model.experiment_d && " · 竹林起训练时关闭干预"}
+            </small>
+          )}
+          {model.error && <small className="bad">{model.error}</small>}
         </div>
-        <div className="upload-row">
+        <div className="launch">
+          {guard}
           <button
-            onClick={() => input.current?.click()}
-            disabled={locked}
-            title="点击选择或直接拖入 .py 文件"
+            className="primary enter-tests"
+            disabled={disabled}
+            onClick={() => navigate("tests")}
           >
-            <Upload />
-            导入 .py
+            进入测试 <ArrowRight />
           </button>
-          <CheckpointButton
-            loading={importing}
-            disabled={locked}
-            openFile={openFile}
-          />
-          <a href="./api/example" download="example.py" title="下载示例算法">
-            <ArrowDownToLine />
-            示例
-          </a>
-          <input
-            ref={input}
-            aria-label="选择 Python 文件"
-            type="file"
-            hidden
-            accept=".py"
-            onChange={(e) => {
-              const f = e.currentTarget.files?.[0];
-              if (f) openFile(f);
-              e.currentTarget.value = "";
-            }}
-          />
         </div>
-        {importing && (
-          <small className="pt-note" role="status">
-            正在检查模型结构和权重…
-          </small>
-        )}
-        {!importing && model.kind === "pt" && !model.error && (
-          <small className="pt-note">
-            {model.imported ? "服务内存" : "本机文件"} ·{" "}
-            {model.sha256.slice(0, 8)}
-            {model.experiment_d && " · 竹林起训练时关闭干预"}
-          </small>
-        )}
-        {model.error && <small className="bad">{model.error}</small>}
+      </aside>
+    );
+
+  const progressBar = (
+    <>
+      <div className="progress-label">
+        <span>
+          {busy && now
+            ? current.length > 1
+              ? current.length + " 路并行 · " + ratio.toFixed(1) + "%"
+              : now.label + " · " + progress!.time.toFixed(1) + " s"
+            : (progress?.status ?? "等待验证")}
+        </span>
+        <span>
+          {done} / {n}
+        </span>
       </div>
+      <progress aria-label="验证进度" value={progressValue} max={n} />
+    </>
+  );
+  const runningSeeds = (g: Scenario) =>
+    new Set(current.filter((t) => t.case === g.id).map((t) => t.seed));
+  const stopButton = (
+    <button key="stop" className="abort" onClick={stop}>
+      <Square fill="currentColor" />
+      停止验证
+    </button>
+  );
+  const back = panel === "detail" ? "返回测试列表" : "返回环境设置";
+  const header = (
+    <div className="panel-bar">
+      <button
+        className="panel-back"
+        aria-label={back}
+        title={back}
+        disabled={panel === "tests" && busy}
+        onClick={() => navigate(panel === "detail" ? "tests" : "setup")}
+      >
+        <ArrowLeft />
+      </button>
+      <h2>{panel === "detail" ? "环境详情" : "环境测试"}</h2>
+      <span className="panel-model" title={model.name}>
+        {model.kind === "pt" ? <Cpu /> : <FileCode2 />}
+        <span>{model.name}</span>
+      </span>
+      {closeButton}
+    </div>
+  );
+  if (panel === "detail") {
+    const Icon = icons[group.id] ?? Box;
+    const complete = selectedRows.length === group.count;
+    return (
+      <aside className="case-panel detail-panel" aria-label="环境详情">
+        {header}
+        <section className="launch">
+          <div className="environment-name">
+            <Icon />
+            <h3>{group.label}</h3>
+            <span>{group.count} 局</span>
+          </div>
+          <p className="environment-note">{scenarioNote(group)}</p>
+          {busy ? (
+            stopButton
+          ) : (
+            <button
+              key="environment"
+              className="primary run-environment"
+              aria-label={complete ? "重新验证" : "验证当前环境"}
+              disabled={disabled}
+              onClick={() => run(group.id)}
+            >
+              {complete ? <RefreshCw /> : <Play fill="currentColor" />}
+              {complete ? "重新验证" : "验证当前环境"}
+              <span>
+                {Math.min(options.parallel, group.count)} 路 · {options.seconds}{" "}
+                s
+              </span>
+            </button>
+          )}
+          {busy && progressBar}
+        </section>
+        <div className="case-title">
+          <h3>测试点</h3>
+          {activeSeed !== undefined && !group.fixed && (
+            <small>种子 {activeSeed}</small>
+          )}
+        </div>
+        <TrialGrid
+          group={group}
+          rows={selectedRows}
+          activeSeed={activeSeed}
+          running={runningSeeds(group)}
+          pick={pick}
+          detail
+        />
+      </aside>
+    );
+  }
+  return (
+    <aside className="case-panel test-panel" aria-label="环境测试">
+      {header}
       <div className="launch">
-        {guard}
         {busy ? (
-          <button key="stop" className="abort" onClick={stop}>
-            <Square fill="currentColor" />
-            停止验证
-          </button>
+          stopButton
         ) : (
           <button
             key="start"
@@ -466,27 +675,14 @@ export function LeftPanel({
             onClick={() => run("all")}
             aria-label="全部验证"
           >
-            <Play fill="currentColor" />
-            全部验证<span>{total} 局</span>
+            <Play fill="currentColor" /> 全部验证<span>{total} 局</span>
           </button>
         )}
         <RunSettings {...{ options, configure, locked }} />
-        <div className="progress-label">
-          <span>
-            {busy && now
-              ? current.length > 1
-                ? current.length + " 路并行 · " + ratio.toFixed(1) + "%"
-                : now.label + " · " + progress!.time.toFixed(1) + " s"
-              : (progress?.status ?? "等待验证")}
-          </span>
-          <span>
-            {done} / {n}
-          </span>
-        </div>
-        <progress aria-label="验证进度" value={progressValue} max={n} />
+        {progressBar}
       </div>
       <div className="case-title">
-        <h3>测试场景</h3>
+        <h3>测试环境</h3>
         <button onClick={settings} aria-label="验证参数" title="验证参数">
           <SlidersHorizontal />
         </button>
@@ -508,12 +704,13 @@ export function LeftPanel({
             const expanded = selected && fold !== g.id;
             const rows = results[g.id] ?? [];
             const passed = rows.filter((r) => r.success).length;
-            const bySeed = new Map(rows.map((r) => [r.seed, r]));
-            const runningSeeds = new Set(
-              current.filter((t) => t.case === g.id).map((t) => t.seed),
-            );
+            const running = runningSeeds(g);
+            function openGroup() {
+              setFold(undefined);
+              if (!selected) pick(g);
+            }
             const working =
-              busy && (runningSeeds.size > 0 || progress?.scope === g.id);
+              busy && (running.size > 0 || progress?.scope === g.id);
             return (
               <div className={"group" + (selected ? " chosen" : "")} key={g.id}>
                 {g.id === "speed" && (
@@ -527,10 +724,7 @@ export function LeftPanel({
                     aria-expanded={expanded}
                     onClick={() => {
                       if (selected) setFold(expanded ? g.id : undefined);
-                      else {
-                        setFold(undefined);
-                        pick(g, bySeed.get(g.seed) ?? rows[0]);
-                      }
+                      else openGroup();
                     }}
                   >
                     <Icon />
@@ -553,82 +747,30 @@ export function LeftPanel({
                     running={working}
                     run={run}
                   />
+                  <button
+                    className="open-detail"
+                    aria-label={g.label + "详情"}
+                    title={"查看" + g.label + "的测试点"}
+                    onClick={() => {
+                      // Opening a detail page selects its environment, not a replay.
+                      // Keep the drawer on screen on narrow devices.
+                      openGroup();
+                      navigate("detail");
+                    }}
+                  >
+                    详情
+                    <ArrowUpRight />
+                  </button>
                 </div>
                 {expanded && (
-                  <div className="result-block">
-                    <div className="cells">
-                      {Array.from({ length: g.count }, (_, i) => {
-                        const r = bySeed.get(g.seed + i),
-                          running = runningSeeds.has(g.seed + i);
-                        const label =
-                          "第 " +
-                          (i + 1) +
-                          " 局 · " +
-                          (r
-                            ? verdict(r) + " · " + outcome(r)
-                            : running
-                              ? "验证中"
-                              : "待验证");
-                        return (
-                          <button
-                            key={i}
-                            className={
-                              "square " +
-                              (r
-                                ? r.success
-                                  ? "pass"
-                                  : r.collision
-                                    ? "fail"
-                                    : r.timeout
-                                      ? "timeout"
-                                      : "other"
-                                : running
-                                  ? "current"
-                                  : "pending")
-                            }
-                            aria-label={label}
-                            aria-pressed={
-                              !!r &&
-                              r.run === active?.run &&
-                              r.index === active.index
-                            }
-                            title={
-                              label +
-                              " · 种子 " +
-                              (g.seed + i) +
-                              (r ? " · " + r.time.toFixed(2) + " s" : "")
-                            }
-                            disabled={!r}
-                            onClick={() => r && pick(g, r)}
-                          >
-                            <span>{pad(i + 1)}</span>
-                            {r ? (
-                              <b>{verdict(r)}</b>
-                            ) : running ? (
-                              <LoaderCircle className="spin" />
-                            ) : null}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="cell-caption">
-                      <span title="通过">
-                        <i />
-                        AC {passed}
-                      </span>
-                      <span title="碰撞">
-                        <i />
-                        WA {rows.filter((r) => r.collision).length}
-                      </span>
-                      <span title="超时">
-                        <i />
-                        TLE {rows.filter((r) => r.timeout).length}
-                      </span>
-                      <span>
-                        {rows.length} / {g.count}
-                      </span>
-                    </div>
-                  </div>
+                  <TrialGrid
+                    group={g}
+                    rows={rows}
+                    activeSeed={activeSeed}
+                    running={running}
+                    pick={pick}
+                    detail={false}
+                  />
                 )}
               </div>
             );

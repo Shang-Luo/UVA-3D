@@ -21,6 +21,7 @@ export interface RecordRow {
   steps: number;
   time: number;
 }
+export type Activation = { peak: number; i8: string };
 export interface Decision {
   locked: boolean;
   action?: V;
@@ -29,6 +30,8 @@ export interface Decision {
   slewed: V;
   mu?: V;
   value?: number;
+  risk?: number;
+  activations?: { lidar: Activation; temporal: Activation };
   world_clipped: boolean;
   slew: boolean;
   approach: boolean;
@@ -153,7 +156,15 @@ export type Scenario = {
   fixed: boolean;
   extra: boolean;
 };
+export type ModelSnapshot = {
+  t: number;
+  scan: string;
+  hits: number;
+  decision?: Decision | null;
+  executed?: V;
+};
 export type ActiveTrial = {
+  snapshot?: ModelSnapshot;
   case: string;
   seed: number;
   index: number;

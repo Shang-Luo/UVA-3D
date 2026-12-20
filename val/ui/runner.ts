@@ -1,4 +1,10 @@
-import type { Job, Progress, RecordRow, Algorithm } from "./data";
+import type {
+  Job,
+  Progress,
+  RecordRow,
+  Algorithm,
+  ModelSnapshot,
+} from "./data";
 
 export async function browserAlgorithm(file: File) {
   if (!file.name.toLowerCase().endsWith(".py") || file.size > 200000)
@@ -34,7 +40,7 @@ export function run(
       event: Pick<
         Progress,
         "case" | "seed" | "time" | "done" | "total" | "active"
-      >,
+      > & { index: number; snapshot?: ModelSnapshot },
     ) => void;
     result: (row: RecordRow) => void;
     end: (status: "已完成" | "已中断" | "已停止", error?: string) => void;

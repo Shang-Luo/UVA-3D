@@ -195,7 +195,9 @@ export class Replay {
       if (eye.length() < 0.01) eye.set(0, 0, 1);
       eye.normalize().applyAxisAngle(new Vector3(0, 1, 0), Math.PI * 0.57);
       eye.y = 0.77;
-      dist = span * 1.35;
+      // The flight axis can be diagonal in world coordinates. Fit its true
+      // length and leave the side handles clear, including in the detail view.
+      dist = Math.max(span, points[0].distanceTo(points[1])) * 1.53;
     }
     w.orbit.target.copy(focus);
     w.camera.position.copy(focus).add(eye.setLength(Math.max(10, dist)));

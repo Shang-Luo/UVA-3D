@@ -49,7 +49,9 @@ class LivePilot:
             k: np.stack([o.features[k] for o in observations])
             for k in observations[0].features
         }
-        actions, self.hidden, _ = self.network.predict(features, self.hidden)
+        actions, self.hidden, _ = self.network.predict(
+            features, self.hidden, record=False
+        )
         if not np.isfinite(actions).all():
             raise ValueError("模型返回了无效的控制指令")
         commands = {}

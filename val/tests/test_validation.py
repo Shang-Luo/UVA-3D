@@ -229,6 +229,7 @@ def step(state):
             self.assertEqual(self.run_job(parallel=value)[-1]["type"], "error")
         self.assertFalse(self.runs.exists())
         events = self.run_job(parallel=2, count=3)
+        self.assertFalse(any("snapshot" in e for e in events))
         self.assertEqual(events[-1]["type"], "complete", events[-1])
         self.assertEqual(
             sorted(e["row"]["seed"] for e in events if e["type"] == "result"),

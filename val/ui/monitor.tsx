@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Box,
+  BrainCircuit,
   ChartNoAxesCombined,
   ChevronLeft,
   ChevronRight,
@@ -48,11 +49,13 @@ import {
   scenarios,
 } from "./data";
 import { Replay } from "./flight";
+import { ModelWindow, supportsInspector } from "./model-window";
 import { sourceIndex, type CloudMode } from "./cloud";
 import { browserAlgorithm, run } from "./runner";
 import {
   icons,
   LeftPanel,
+  type Panel,
   Parameters,
   Report,
   SceneButton,
@@ -62,6 +65,8 @@ import { Details, Modal, Telemetry, Timeline } from "./telemetry";
 import "../../src/style.css";
 import "./screen.css";
 import "./validation.css";
+import "./workspace.css";
+import "./model-window.css";
 
 const views = [
   ["orbit", "自由视角", Orbit],
@@ -183,10 +188,8 @@ function App({
   const [pickedSeed, setPickedSeed] = useState<number>();
   const finished = results[group.id] ?? [];
   const rows = [...finished].sort((a, b) => a.seed - b.seed);
-  const index = Math.max(
-    0,
-    rows.findIndex((r) => r.seed === (pickedSeed ?? finished[0]?.seed)),
-  );
+  const activeSeed = pickedSeed ?? finished[0]?.seed ?? group.seed;
+  const index = rows.findIndex((r) => r.seed === activeSeed);
   const row = rows[index];
   const [progress, setProgress] = useState<Progress>();
   const busy = progress?.status === "启动中" || progress?.status === "验证中";
@@ -196,6 +199,10 @@ function App({
     () => !mobile() && read("val.right", true),
   );
   const [full, setFull] = useState(false);
+  const [panel, setPanel] = useState<Panel>("setup");
+  const [inspect, setInspect] = useState<boolean | null>(() =>
+    read<boolean | null>("val.inspect", null),
+  );
   const [popup, setPopup] = useState<"report" | "details" | "settings" | null>(
     null,
   );
@@ -222,16 +229,37 @@ function App({
   const Icon = icons[group.id] ?? Box;
   const frame = flight && flight.frames[locate(flight.frames, at)];
   const input = flight && flight.frames[sourceIndex(locate(flight.frames, at))];
-  const activeProgress = progress && groups.find((g) => g.id === progress.case);
+  const liveTrial =
+    busy && !row
+      ? progress.active.find(
+          (trial) => trial.case === group.id && trial.seed === activeSeed,
+        )
+      : undefined;
+  const inspectable = !importing && supportsInspector(model);
+  const replay =
+    flight?.algorithm.kind === "pt" &&
+    flight.algorithm.sha256 === model.sha256 &&
+    row &&
+    flight.stats.case === group.id &&
+    flight.stats.seed === activeSeed
+      ? flight
+      : undefined;
+  const showWindow =
+    inspectable &&
+    (inspect ?? (!mobile() && (Boolean(replay) || !!liveTrial?.snapshot)));
+  function displayInspector(open: boolean) {
+    setInspect(open);
+    remember("val.inspect", open);
+  }
 
-  function choose(g: Scenario, r?: RecordRow) {
+  function choose(g: Scenario, r?: RecordRow, seed?: number) {
     setError("");
     setPlaying(false);
     setPopup(null);
     setSelected(g.id);
     remember("val.scene", g.id);
-    setPickedSeed(r?.seed);
-    if (mobile() && r) setLeft(false);
+    setPickedSeed(r?.seed ?? seed);
+    if (mobile() && (r || seed !== undefined)) setLeft(false);
   }
   function change(a: Algorithm, s: Settings) {
     if (busy) return;
@@ -291,6 +319,7 @@ function App({
         change(entry.algorithm, opt);
       }
       setLeft(true);
+      setPanel("setup");
       if (mobile()) setRight(false);
     } catch (e) {
       setError(msg(e));
@@ -311,7 +340,7 @@ function App({
     if (!mobile()) remember("val." + side, v);
   }
   function start(scope: string) {
-    if (locked || cancel.current || model.error) return;
+    if (panel === "setup" || locked || cancel.current || model.error) return;
     const all = scope === "all";
     const target = all ? groups[0] : groups.find((g) => g.id === scope);
     if (!target) return;
@@ -362,17 +391,33 @@ function App({
           setPickedSeed(undefined);
           resetPanel((v) => v + 1);
         },
-        progress: ({ case: caseId, done, total, seed, time, active }) =>
-          setProgress({
+        progress: ({
+          case: caseId,
+          done,
+          total,
+          seed,
+          time,
+          active,
+          index,
+          snapshot,
+        }) =>
+          setProgress((previous) => ({
             case: caseId,
-            active,
+            active: active.map((trial) => ({
+              ...trial,
+              snapshot:
+                trial.index === index
+                  ? snapshot
+                  : previous?.active.find((a) => a.index === trial.index)
+                      ?.snapshot,
+            })),
             scope,
             done,
             total,
             seed,
             time,
             status: "验证中",
-          }),
+          })),
         result: (r) => {
           setResults((old) => ({
             ...old,
@@ -459,7 +504,7 @@ function App({
           setScene(restoreScene(raw));
       } else {
         const preset = await get<Scene>(
-          "./api/preview/" + group.course + "?seed=" + group.seed,
+          "./api/preview/" + group.course + "?seed=" + activeSeed,
           ctrl.signal,
         );
         if (!ctrl.signal.aborted) setScene(preset);
@@ -476,7 +521,7 @@ function App({
   }, [
     group.course,
     group.id,
-    group.seed,
+    activeSeed,
     row,
     model.sha256,
     opt.safety,
@@ -606,7 +651,8 @@ function App({
         if (!e.relatedTarget) setDragging(false);
       }}
       className={
-        "lab validation" +
+        "lab validation panel-" +
+        panel +
         (full ? " expanded" : "") +
         (left ? " left-open" : "") +
         (right ? " right-open" : "")
@@ -643,7 +689,15 @@ function App({
               <ArrowUpRight />
             </a>
           )}
-          {!left && guard}
+          {!left && panel === "setup" && (
+            <button
+              className="plain-button open-setup"
+              onClick={() => adjust("left")}
+            >
+              环境设置
+            </button>
+          )}
+          {!left && panel !== "setup" && guard}
           <button
             className="plain-button"
             aria-label="验证报告"
@@ -675,6 +729,8 @@ function App({
           />
         )}
         <LeftPanel
+          panel={panel}
+          navigate={setPanel}
           batch={panelKey}
           guard={left && guard}
           options={opt}
@@ -695,7 +751,7 @@ function App({
           locked={locked}
           select={(a) => change(a, opt)}
           openFile={loadFile}
-          active={row}
+          activeSeed={activeSeed}
           pick={choose}
           run={start}
           stop={() => cancel.current?.()}
@@ -708,18 +764,20 @@ function App({
               <Icon />
               {group.label}
             </div>
-            <SceneButton
-              group={group}
-              completed={rows.length === group.count}
-              disabled={locked || !!model.error}
-              run={start}
-              current
-              running={
-                !!busy &&
-                (progress.scope === group.id ||
-                  progress.active.some((t) => t.case === group.id))
-              }
-            />
+            {panel !== "setup" && (
+              <SceneButton
+                group={group}
+                completed={rows.length === group.count}
+                disabled={locked || !!model.error}
+                run={start}
+                current
+                running={
+                  !!busy &&
+                  (progress.scope === group.id ||
+                    progress.active.some((t) => t.case === group.id))
+                }
+              />
+            )}
             {row ? (
               <div className="stepper">
                 <button
@@ -839,37 +897,69 @@ function App({
                 </button>
               ))}
             </div>
-            <button
-              className="glass expand-key"
-              onClick={() => setFull(!full)}
-              title={full ? "退出大图" : "放大视窗"}
-            >
-              {full ? <Minimize /> : <Maximize />}
-            </button>
-            <div className="glass cloud-mode">
+            <div className="view-tools">
+              <div className="glass cloud-mode">
+                <button
+                  aria-pressed={!flight || cloud === "scene"}
+                  onClick={() => setCloud("scene")}
+                >
+                  <Box />
+                  场景
+                </button>
+                <button
+                  disabled={!flight}
+                  title={
+                    flight
+                      ? "查看所选回合的激光雷达数据"
+                      : "完成验证并选择回合后查看点云"
+                  }
+                  aria-pressed={!!flight && cloud !== "scene"}
+                  onClick={() => {
+                    if (cloud === "scene") setCloud("history");
+                  }}
+                >
+                  <Scan />
+                  点云视图
+                </button>
+              </div>
               <button
-                aria-pressed={!flight || cloud === "scene"}
-                onClick={() => setCloud("scene")}
+                className="glass expand-key"
+                onClick={() => setFull(!full)}
+                title={full ? "退出大图" : "放大视窗"}
+                aria-label={full ? "退出大图" : "放大视窗"}
               >
-                <Box />
-                场景
+                {full ? <Minimize /> : <Maximize />}
               </button>
               <button
-                disabled={!flight}
+                className="glass inspect-key"
+                disabled={!inspectable}
+                aria-pressed={showWindow}
+                aria-label="模型概览"
                 title={
-                  flight
-                    ? "查看所选回合的激光雷达数据"
-                    : "完成验证并选择回合后查看点云"
+                  inspectable
+                    ? showWindow
+                      ? "关闭模型概览"
+                      : "打开模型概览"
+                    : "请先选择通过检查的 .pt 模型"
                 }
-                aria-pressed={!!flight && cloud !== "scene"}
-                onClick={() => {
-                  if (cloud === "scene") setCloud("history");
-                }}
+                onClick={() => displayInspector(!showWindow)}
               >
-                <Scan />
-                点云视图
+                <BrainCircuit />
+                <span>模型概览</span>
               </button>
             </div>
+            {showWindow && (
+              <ModelWindow
+                model={model}
+                seed={activeSeed}
+                source={replay && input}
+                frame={replay && frame}
+                flight={replay}
+                live={liveTrial?.snapshot}
+                pending={!!liveTrial || !!(row && loading)}
+                onClose={() => displayInspector(false)}
+              />
+            )}
             {cloud !== "scene" && input && (
               <>
                 <div className="glass cloud-switch">
@@ -923,7 +1013,7 @@ function App({
             ) : (
               scene && (
                 <div className="glass flight-chip">
-                  <Radar /> {group.fixed ? "初始视角" : "种子 " + group.seed}
+                  <Radar /> {group.fixed ? "初始视角" : "种子 " + activeSeed}
                   <span />
                   {scene.obstacles.length} 个障碍物
                 </div>
@@ -953,17 +1043,28 @@ function App({
               </div>
               <div>
                 <strong>
-                  {busy ? "正在验证 · " + activeProgress?.label : "等待验证"}
+                  {busy
+                    ? liveTrial
+                      ? "正在验证 · " + group.label
+                      : "正在验证"
+                    : panel === "setup"
+                      ? "场景预览"
+                      : "等待验证"}
                 </strong>
                 <small>
                   {busy
                     ? progress.done +
                       " / " +
                       progress.total +
-                      " 局 · 本局 " +
-                      progress.time.toFixed(1) +
-                      " s"
-                    : "点击场景名右侧的验证按钮开始模拟"}
+                      " 局 · " +
+                      (liveTrial
+                        ? "当前测试点 " + liveTrial.time.toFixed(1) + " s"
+                        : progress.active.length + " 路运行中")
+                    : panel === "setup"
+                      ? "在环境设置中选择算法，点击「进入测试」"
+                      : panel === "detail"
+                        ? "点击「验证当前环境」开始模拟"
+                        : "选择环境或点击「全部验证」开始模拟"}
                 </small>
               </div>
             </div>
@@ -1021,6 +1122,7 @@ function App({
           close={() => setPopup(null)}
           pick={(g, r) => {
             choose(g, r);
+            setPanel("detail");
             setLeft(true);
             resetPanel((v) => v + 1);
             if (mobile()) setRight(false);

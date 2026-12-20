@@ -5,6 +5,7 @@ import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager
 from io import BytesIO
+from time import monotonic
 
 from .flight import Flight, Network
 
@@ -31,13 +32,20 @@ class Simulator:
     def tick(self, job=None, commands=None):
         if job is not None:
             self.flight = Flight(job, self.request, self.meta, self.network)
+            self.next_snapshot = 0
         elif self.flight.advance(commands):
             trace = self.flight.result()
             self.flight = None
-            return None, 0, trace
+            return None, 0, trace, None
         f = self.flight
         state = f.state if self.network is None and f.valid[0] else None
-        return state, f.time, None
+        snapshot = None
+        if self.network and job is None and monotonic() >= self.next_snapshot:
+            # Throttle before crossing the process boundary. A completed
+            # replay still retains every 10 Hz control observation.
+            snapshot = f.model_snapshot()
+            self.next_snapshot = monotonic() + 0.18
+        return state, f.time, None, snapshot
 
 
 # One executor per slot keeps the model resident across episodes. Physics,

@@ -29,6 +29,16 @@ def compact(value):
     return np.asarray(value, dtype=float).round(5).tolist()
 
 
+def activation(vector):
+    """Display only. Preserve the sign and peak of each layer in a short trace."""
+    values = vector.detach().numpy()
+    peak = float(np.abs(values).max())
+    if not math.isfinite(peak):
+        raise ValueError("模型内部激活含非有限数")
+    codes = np.rint(values / (peak or 1) * 127).astype(np.int8)
+    return {"peak": peak, "i8": base64.b64encode(codes.tobytes()).decode("ascii")}
+
+
 class Network:
     """Load PyTorch lazily when a checkpoint is imported or selected."""
 
@@ -45,17 +55,28 @@ class Network:
         if not all(torch.isfinite(p).all() for p in self.model.parameters()):
             raise ValueError("权重中含非有限数")
 
-    def predict(self, features, hidden):
+    def predict(self, features, hidden, *, record=True):
         with self.torch.inference_mode():
             obs = self.tensor({k: v[:, None] for k, v in features.items()}, "cpu")
             out = self.model(obs, hidden)
+            details = {}
+            if record:
+                # The validation environment controls one aircraft. h_seq is
+                # the actual policy input, including for feed-forward models
+                # whose h_next is just zeros.
+                details = {
+                    "mu": compact(out["mu"][0, 0].numpy()),
+                    "value": round(out["value"][0, 0].item(), 5),
+                    "risk": round(out["risk_logit"][0, 0].sigmoid().item(), 6),
+                    "activations": {
+                        "lidar": activation(out["z_lidar"][0, 0]),
+                        "temporal": activation(out["h_seq"][0, 0]),
+                    },
+                }
             return (
                 self.project(out["mu"][:, 0]).numpy(),
                 out["h_next"],
-                {
-                    "mu": compact(out["mu"][0, 0].numpy()),
-                    "value": round(out["value"][0, 0].item(), 5),
-                },
+                details,
             )
 
 
@@ -217,6 +238,17 @@ class Flight(Env):
             if self.proposal is not None:
                 frame["decision"] = self.proposal
         self.frames.append(frame)
+
+    def model_snapshot(self):
+        # Each decision consumes the scan at the start of the control interval.
+        source, frame = self.frames[-2:]
+        return {
+            "t": source["t"],
+            "hits": source["hits"],
+            "scan": self.scans[source["scan"]],
+            "decision": frame.get("decision"),
+            "executed": frame["executed"],
+        }
 
     def result(self):
         positions = np.array([f["pos"][0] for f in self.frames])

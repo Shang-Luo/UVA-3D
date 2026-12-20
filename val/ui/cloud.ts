@@ -13,8 +13,11 @@ export type CloudMode = "scene" | "live" | "history";
 // reset, the first scan is already available but no instruction has run yet.
 export const sourceIndex = (k: number) => Math.max(0, k - 1);
 export function decodeScan(flight: Flight, frame: Sample): Float32Array {
-  const raw = atob(flight.scans[frame.scan]);
-  if (raw.length !== frame.hits * 6) throw Error("点云长度与输入不符");
+  return decodePoints(flight.scans[frame.scan], frame.hits);
+}
+export function decodePoints(scan: string, hits: number): Float32Array {
+  const raw = atob(scan);
+  if (raw.length !== hits * 6) throw Error("点云长度与输入不符");
   const bytes = Uint8Array.from(raw, (x) => x.charCodeAt(0));
   const view = new DataView(bytes.buffer);
   const meters = new Float32Array(raw.length / 2);
