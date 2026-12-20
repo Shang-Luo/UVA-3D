@@ -12,10 +12,12 @@ for (const file of [
 export default defineConfig({
   server: {
     proxy: {
-      "/algorithm.js": "http://localhost:3000",
-      "/api": "http://localhost:3000",
-      "/val": { target: "http://localhost:3000", ws: true },
-      "/ws": { target: "ws://localhost:3000", ws: true },
+      "/algorithm.js": "http://127.0.0.1:3000",
+      "/api": "http://127.0.0.1:3000",
+      // /val/ui contains a React module served by Vite, not a Python endpoint.
+      "/val/api": "http://127.0.0.1:3000",
+      "/val/ws": { target: "ws://127.0.0.1:3000", ws: true },
+      "/ws": { target: "ws://127.0.0.1:3000", ws: true },
     },
   },
   build: {

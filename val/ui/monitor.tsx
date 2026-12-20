@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
 import {
   ArrowLeft,
-  ArrowUpRight,
   Box,
   BrainCircuit,
   ChartNoAxesCombined,
@@ -29,7 +27,6 @@ import {
   X,
 } from "lucide-react";
 import { type Scene, type View } from "../../src/types";
-import type { TestLaunch } from "../../src/test-mode";
 import { restoreScene } from "../../src/client";
 import { importCheckpoint } from "../../src/checkpoints";
 import {
@@ -62,7 +59,6 @@ import {
   Summary,
 } from "./panels";
 import { Details, Modal, Telemetry, Timeline } from "./telemetry";
-import "../../src/style.css";
 import "./screen.css";
 import "./validation.css";
 import "./workspace.css";
@@ -118,44 +114,20 @@ function storageKey(m: Algorithm, s: Settings) {
       : ["rate", Number(s.rate_limit)]),
   ].join(".");
 }
-const embedded =
-  window.parent !== window &&
-  new URLSearchParams(location.search).get("from") === "sim";
-function leave() {
-  window.parent.postMessage("val:close", location.origin);
-}
-function receiveLaunch(): Promise<TestLaunch> {
-  if (!embedded) return Promise.resolve({});
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      window.removeEventListener("message", receive);
-      reject(Error("没有收到仿真页面的算法信息，请返回后重试"));
-    }, 8000);
-    function receive(event: MessageEvent) {
-      if (
-        event.origin !== location.origin ||
-        event.source !== window.parent ||
-        event.data?.type !== "val:init"
-      )
-        return;
-      window.clearTimeout(timer);
-      window.removeEventListener("message", receive);
-      resolve(event.data.launch);
-    }
-    window.addEventListener("message", receive);
-    window.parent.postMessage("val:ready", location.origin);
-  });
-}
 type BrowserEntry = Awaited<ReturnType<typeof browserAlgorithm>>;
 
-function App({
+export function Validation({
   initial,
-  launch,
+  checkpoint,
+  safety,
   entry,
+  leave,
 }: {
   initial: Catalog;
-  launch: TestLaunch;
+  checkpoint?: Algorithm;
+  safety?: boolean;
   entry?: BrowserEntry;
+  leave: () => void;
 }) {
   const [catalog, setCatalog] = useState(initial);
   const [local, setLocal] = useState(entry);
@@ -163,7 +135,7 @@ function App({
     () =>
       entry?.algorithm ??
       initial.algorithms.find(
-        (a) => a.id === (launch.checkpoint?.id ?? read("val.algorithm", "")),
+        (a) => a.id === (checkpoint?.id ?? read("val.algorithm", "")),
       ) ??
       initial.algorithms.find((a) => !a.error)!,
   );
@@ -172,7 +144,7 @@ function App({
     return {
       ...defaults,
       ...saved,
-      safety: launch.safety ?? saved.safety,
+      safety: safety ?? saved.safety,
       rate_limit: readRateLimit(model),
     };
   });
@@ -281,7 +253,7 @@ function App({
     if (locked) return;
     setRefreshing(true);
     try {
-      const next = await get<Catalog>("./api/catalog");
+      const next = await get<Catalog>("/val/api/catalog");
       setCatalog(next);
       const pick =
         next.algorithms.find((a) => a.id === model.id) ??
@@ -480,7 +452,7 @@ function App({
     async function load() {
       if (row) {
         const trace = await get<Flight>(
-          "./api/run/" + row.run + "/" + row.index + ".json",
+          "/val/api/run/" + row.run + "/" + row.index + ".json",
           ctrl.signal,
         );
         if (ctrl.signal.aborted) return;
@@ -504,7 +476,7 @@ function App({
           setScene(restoreScene(raw));
       } else {
         const preset = await get<Scene>(
-          "./api/preview/" + group.course + "?seed=" + activeSeed,
+          "/val/api/preview/" + group.course + "?seed=" + activeSeed,
           ctrl.signal,
         );
         if (!ctrl.signal.aborted) setScene(preset);
@@ -672,23 +644,16 @@ function App({
           {importing ? "正在导入模型" : busy ? "验证中" : "服务就绪"}
         </div>
         <div className="actions-lab">
-          {embedded ? (
-            <button
-              className="back-sim"
-              onClick={leave}
-              disabled={locked}
-              aria-label="返回仿真"
-              title={busy ? "请先停止验证或等待本批完成" : "返回仿真"}
-            >
-              <ArrowLeft />
-              <span>返回仿真</span>
-            </button>
-          ) : (
-            <a className="to-app" target="_blank" rel="noopener" href="/">
-              仿真平台
-              <ArrowUpRight />
-            </a>
-          )}
+          <button
+            className="back-sim"
+            onClick={leave}
+            disabled={locked}
+            aria-label="返回仿真"
+            title={busy ? "请先停止验证或等待本批完成" : "返回仿真"}
+          >
+            <ArrowLeft />
+            <span>返回仿真</span>
+          </button>
           {!left && panel === "setup" && (
             <button
               className="plain-button open-setup"
@@ -847,7 +812,7 @@ function App({
                 <a
                   title="下载本局回放 JSON"
                   aria-label="下载本局回放"
-                  href={"./api/run/" + row.run + "/" + row.index + ".json"}
+                  href={"/val/api/run/" + row.run + "/" + row.index + ".json"}
                   download={group.id + "-" + row.seed + ".json"}
                 >
                   <Download />
@@ -1164,33 +1129,3 @@ function App({
     </div>
   );
 }
-const root = createRoot(document.getElementById("root")!);
-Promise.all([get<Catalog>("./api/catalog"), receiveLaunch()])
-  .then(async ([initial, launch]) => {
-    const { checkpoint, file } = launch;
-    if (
-      checkpoint &&
-      !initial.algorithms.some(
-        (a) => a.id === checkpoint.id && a.sha256 === checkpoint.sha256,
-      )
-    ) {
-      // Do not silently test a different algorithm after a service restart.
-      initial.algorithms = [
-        { ...checkpoint, error: "当前模型已失效，请重新导入 .pt 文件" },
-        ...initial.algorithms.filter((a) => a.id !== checkpoint.id),
-      ];
-    }
-    const entry = file
-      ? await browserAlgorithm(new File([file.code], file.name))
-      : undefined;
-    root.render(<App initial={initial} launch={launch} entry={entry} />);
-  })
-  .catch((e) =>
-    root.render(
-      <div className="load-message">
-        验证服务不可用 · {msg(e)}
-        <button onClick={() => location.reload()}>重试</button>
-        {embedded && <button onClick={leave}>返回仿真</button>}
-      </div>,
-    ),
-  );

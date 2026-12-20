@@ -9,10 +9,11 @@ from unittest.mock import patch
 import numpy as np
 from fastapi.testclient import TestClient
 
+from backend.main import app, create_app
+from val.__main__ import main
 from val.catalog import Request, plan, preview
 from val.example import step
 from val.flight import Flight
-from val.server import serve
 
 
 class ValidationTests(unittest.TestCase):
@@ -23,7 +24,7 @@ class ValidationTests(unittest.TestCase):
         self.algorithms = self.root / "algorithms"
         self.algorithms.mkdir()
         self.runs = self.root / "runs"
-        self.client = TestClient(serve(self.algorithms, self.runs))
+        self.client = TestClient(create_app(self.algorithms, self.runs))
         self.addCleanup(self.client.close)
 
     def algorithms_list(self):
@@ -46,11 +47,38 @@ class ValidationTests(unittest.TestCase):
                 if msg["type"] in ("complete", "error", "stopped"):
                     return events
 
-    def test_main_entry_also_serves_test_mode(self):
-        from backend.main import app
+    def test_default_launcher_uses_the_root_application(self):
+        with patch("sys.argv", ["val"]), patch("val.__main__.uvicorn.run") as run:
+            main()
+        run.assert_called_once()
+        self.assertIs(run.call_args.args[0], app)
+        self.assertEqual(run.call_args.kwargs["host"], "127.0.0.1")
+        self.assertEqual(run.call_args.kwargs["port"], 3000)
 
+    def test_cli_controller_keeps_both_modes_on_the_same_app(self):
+        script = self.algorithms / "custom.py"
+        script.write_text("def step(state): return {}\n")
+        with (
+            patch("sys.argv", ["val", str(script), "--runs", str(self.runs)]),
+            patch("val.__main__.uvicorn.run") as run,
+        ):
+            main()
+        with TestClient(run.call_args.args[0]) as client:
+            self.assertTrue(client.get("/").is_success)
+            self.assertTrue(client.get("/api/demo/grid").is_success)
+            models = client.get("/val/api/catalog").json()["algorithms"]
+            self.assertEqual(models[0]["name"], "custom.py")
+            self.assertFalse(self.runs.exists())
+
+    def test_bookmarks_use_the_root_ui_and_shared_model_library(self):
         with TestClient(app) as client:
-            self.assertEqual(client.get("/val/").status_code, 200)
+            root = client.get("/")
+            self.assertEqual(root.status_code, 200)
+            for path in ("/val", "/val/", "/val/?from=sim"):
+                response = client.get(path)
+                self.assertEqual(response.history[0].headers["location"], "/#test")
+                self.assertEqual(response.content, root.content)
+            self.assertEqual(client.get("/val/index.html").status_code, 404)
             models = client.get("/val/api/catalog").json()["algorithms"]
             self.assertEqual(
                 [m for m in models if m["kind"] == "pt"],

@@ -859,8 +859,7 @@
 @media (max-width: 760px) {
   .validation .lab-head .controls-pair,
   .validation .guard svg,
-  .validation .engine,
-  .validation .lab-head .to-app {
+  .validation .engine {
     display: none;
   }
   .validation .lab-foot {

@@ -50,7 +50,7 @@ export async function importCheckpoint(file: File): Promise<Algorithm> {
     const info = await res.json().catch(() => ({}));
     if (res.status === 404 || res.status === 405)
       throw Error(
-        "当前服务不支持模型导入，请在新版 val 分支运行 python -m val",
+        "当前服务不支持模型导入，请从项目根目录启动新版 AeroSwarm 并刷新页面",
       );
     throw Error(info.detail || "模型导入失败，请检查服务和文件大小");
   }

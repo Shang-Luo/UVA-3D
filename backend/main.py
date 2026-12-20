@@ -4,11 +4,14 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi import Request as HttpRequest
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
+
+from val.catalog import HERE as VAL_DIR
+from val.server import register as register_validation
 
 from .engine import CONTROL_TICKS, Command, Engine
 from .model import Identity, Model, Scene, Terrain, demo
@@ -16,28 +19,28 @@ from .package import bundle
 from .route_check import RouteRequest, check_route
 
 ROOT = Path(__file__).resolve().parents[1]
-app = FastAPI(title="AeroSwarm")
+router = APIRouter()
 
 
-@app.get("/api/demo/{name}")
+@router.get("/api/demo/{name}")
 def get_demo(
     name: Terrain, original: bool = False, layout: Literal["2", "3", "4"] = "4"
 ):
     return demo(name, original=original, previous=layout == "2", fleet=layout == "3")
 
 
-@app.post("/api/route/check")
+@router.post("/api/route/check")
 def validate_route(request: RouteRequest):
     return check_route(request)
 
 
-@app.get("/api/example")
+@router.get("/api/example")
 def example(name: Literal["patrol", "waypoint"] = "patrol"):
     filename = f"{name}.py"
     return FileResponse(ROOT / "examples" / filename, filename=filename)
 
 
-@app.get("/api/download")
+@router.get("/api/download")
 def download():
     return Response(
         bundle(),
@@ -99,8 +102,8 @@ def handle(engine, raw, view=False, library=None):
     return engine, json.dumps(result, separators=(",", ":"), allow_nan=False)
 
 
-@app.websocket("/ws")
-@app.websocket("/ws/view")
+@router.websocket("/ws")
+@router.websocket("/ws/view")
 async def stream(ws: WebSocket):
     import asyncio
 
@@ -129,7 +132,7 @@ async def stream(ws: WebSocket):
         pass
 
 
-@app.get("/algorithm.js")
+@router.get("/algorithm.js")
 def worker(request: HttpRequest):
     # The worker can load the bundled runtime, but not the editor's scene
     # routes, download endpoint, WebSockets or additional workers.
@@ -145,10 +148,14 @@ def worker(request: HttpRequest):
     )
 
 
-if (ROOT / "val" / "server.py").is_file():
-    from val.server import register
+def create_app(folder=VAL_DIR / "algorithms", runs=VAL_DIR / "runs"):
+    """One app, model library and frontend for simulation and validation."""
+    app = FastAPI(title="AeroSwarm")
+    app.include_router(router)
+    register_validation(app, folder, runs)
+    if (ROOT / "dist").exists():
+        app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="client")
+    return app
 
-    register(app)
 
-if (ROOT / "dist").exists():
-    app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="client")
+app = create_app()

@@ -1,8 +1,8 @@
 # AeroSwarm 无人机集群仿真平台
 
-## val 分支 · 导入 PyTorch 模型和 Python 算法
+## 仿真与测试共用一个入口
 
-[下载 val 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/val.zip) · [运行说明、接口与示例](val/README.md)
+[下载 main 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/main.zip) · [运行说明、接口与示例](val/README.md)
 
 推荐使用 Python 3.11 或 3.12。仿真、训练和验证共用根目录的 `requirements.txt`，其中已包含 PyTorch 和 tqdm。解压后进入项目根目录执行以下命令。
 
@@ -11,17 +11,19 @@ python -m pip install -r requirements.txt
 python -m val
 ```
 
-- [实时仿真](http://127.0.0.1:3012/) 打开「算法管理」，点击「导入 .pt」或将模型拖入弹窗。选好程序干预状态，点击「应用并重置仿真」后再播放。
+打开 **[http://127.0.0.1:3000/](http://127.0.0.1:3000/)**。只需启动一次服务，仿真与测试都在同一个标签页中运行。
+
+- **实时仿真** 打开「算法管理」，点击「导入 .pt」或将模型拖入弹窗。选好程序干预状态，点击「应用并重置仿真」后再播放。
 - **点云视图** 位于仿真视窗左上方，支持内置信标、`.pt` 和 `.py`。开启所选无人机的 3D 激光雷达，选择「单帧」查看最近一次扫描，或选择「累计」查看飞行中积累的回波。左栏「PLY」可导出当前点集。进入点云时镜头跟随无人机，切回场景会恢复之前的视角。暂停和碰撞后仍可查看。
-- **测试模式** 在顶部「算法管理」右侧。进入后主仿真暂停，自动带入已应用的 `.pt` 模型和干预设置，或带入浏览器中的 `.py` 脚本。也可以直接打开[独立验证页](http://127.0.0.1:3012/val/) 导入文件。
+- **测试模式** 在顶部「算法管理」右侧。进入后主仿真暂停，自动带入已应用的 `.pt` 模型和干预设置，或带入浏览器中的 `.py` 脚本。也可以在「环境设置」中导入文件。点击「返回仿真」回到原场景，仿真保持暂停。
 - **验证与回放** 在「环境设置」选择算法、程序干预和变化率限制，点击「进入测试」。可以选 1–8 路并行和每局 1–300 仿真秒。点击「全部验证」或环境名右侧的「验证」才会启动。左右栏可独立折叠。
 - **测试点** 点击环境名展开，或打开「详情」查看大方块。点击未运行的方块可预览对应地图，点击已完成的方块可回放。绿色 AC 表示通过，红色 WA 表示碰撞，黑色 TLE 表示超时。详见[场景差异](val/README.md#不同测试点的区别)。
 - **模型概览** 使用兼容的 `.pt` 时，点击视窗右上方的脑形图标，可查看所选测试点的点云、神经网络激活和三轴输出。拖动标题栏移动，双击复位。详见[模型概览使用说明](val/README.md#模型概览)。
-- 两个页面共用同一服务内的模型。已打开的验证页可点击左侧刷新按钮更新列表。网页导入仅在本次服务运行期间有效，请只导入可信文件。
+- 两个模式共享模型列表。在「环境设置」中点击刷新按钮可更新列表。网页导入仅在本次服务运行期间有效，请只导入可信文件。
 
-升级旧版时，先用 Ctrl+C 停止旧服务，在原来的虚拟环境中重新执行上面两条命令，再刷新网页导入模型。前端已编译，无需安装 Node.js。
+升级时用 Ctrl+C 停止旧进程，在项目根目录用原来的虚拟环境执行上面两条命令，然后用 Ctrl+F5 刷新首页并重新导入模型。前端已编译，无需安装 Node.js。
 
-验证 Python 脚本时可用 `python -m val val/example.py` 启动，把示例路径换成自己的 `step(state)` 脚本即可。也可直接在网页导入 `.py`，或将可信脚本放入 `val/algorithms/`。
+需要从命令行传入脚本时，用 `python -m val val/example.py` 代替上面的启动命令，把示例路径换成自己的 `step(state)` 脚本即可。也可直接在网页导入 `.py`，或将可信脚本放入 `val/algorithms/`。
 
 ## 仿真平台
 
@@ -40,7 +42,7 @@ python -m val
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 3000
+.\.venv\Scripts\python.exe -m val
 ```
 
 **macOS / Linux**
@@ -48,10 +50,10 @@ py -3.12 -m venv .venv
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 3000
+.venv/bin/python -m val
 ```
 
-打开 <http://127.0.0.1:3000/>。首次安装依赖需要网络，之后应用和 Python WebAssembly 资源均由本地服务提供。不要直接双击 HTML 文件。服务未设置多用户访问控制，建议保持本机监听。
+打开 <http://127.0.0.1:3000/>，从顶部的「测试模式」进入验证。已有的 `python -m uvicorn backend.main:app --host 127.0.0.1 --port 3000` 命令启动同一应用，两种启动方式任选一种。首次安装依赖需要网络，之后应用和 Python WebAssembly 资源均由本地服务提供。不要直接双击 HTML 文件。服务未设置多用户访问控制，建议保持本机监听。
 
 ## 调整帧率与查看仿真步频
 
@@ -70,7 +72,7 @@ python3 -m venv .venv
 ssh -N -L 3000:127.0.0.1:3000 user@server.example.com
 ```
 
-保持 SSH 连接，在自己电脑上打开 <http://127.0.0.1:3000/>。如果本地 3000 端口已占用，改用 `-L 3001:127.0.0.1:3000`，然后访问本地 3001 端口。三维渲染和导入的 Python 算法仍在访问者的浏览器内运行。
+保持 SSH 连接，在自己电脑上打开 <http://127.0.0.1:3000/>。三维渲染和导入的 Python 算法仍在访问者的浏览器内运行。
 
 要在关闭服务器终端后继续运行，可在安装了 systemd 的 Linux 上配置用户服务。以下示例假设项目放在用户主目录下的 AeroSwarm，已创建好 .venv。如果项目路径不同，需同时修改 WorkingDirectory 和 ExecStart。在服务器保存为 `~/.config/systemd/user/aeroswarm.service`。
 
@@ -102,7 +104,7 @@ systemctl --user status aeroswarm.service
 ## 启动检查与排错
 
 - 在浏览器访问 <http://127.0.0.1:3000/api/demo/grid> 应能看到 JSON。打开首页右上角应显示「已连接」，播放后仿真时钟和底栏步频应发生变化。
-- 仅首次安装或更新依赖时运行 pip。以后进入项目目录直接运行对应系统的 uvicorn 命令即可。手动启动时关闭终端会停止服务，按 Ctrl+C 可主动退出。
+- 仅首次安装或更新依赖时运行 pip。以后进入项目目录并激活虚拟环境，直接运行 `python -m val` 即可。手动启动时关闭终端会停止服务，按 Ctrl+C 可主动退出。
 - 若找不到 backend 模块，请确认当前目录里有 backend、dist 和 requirements.txt。若 API 可以访问但首页返回 404，确认 dist/index.html 已存在，再重启后端。
 - 若首页提示无法启动 WebGL 2，请打开浏览器硬件加速。页面能打开但一直未连接时，检查代理是否允许 WebSocket。浏览器与服务器时钟无需同步。
 
@@ -398,9 +400,10 @@ npm ci
 npm run build
 npm test
 python -m unittest discover -s tests -v
+python -m unittest discover -s val/tests -v
 ```
 
-可用 `npm run dev` 进行前端热更新，保持后端在 3000 端口运行。入口与文件分布如下。
+`npm run build` 同时编译主界面和 `val/ui`，产物都在 `dist/`。开发时可用 `npm run dev` 热更新，保持后端在 3000 端口运行。
 
 |位置|内容|
 |---|---|
@@ -413,7 +416,9 @@ python -m unittest discover -s tests -v
 |backend/route_check.py|编辑器单点净空检查、着地空间与拖动回退|
 |backend/geometry.py|碰撞扫掠与射线求交|
 |backend/sensors.py|多频调度与观测|
-|backend/main.py|FastAPI、静态资源与 WS 接口|
+|backend/main.py|FastAPI 应用、静态资源、仿真与验证的路由注册|
+|src/test-mode.tsx、val/ui/|测试模式入口、环境选择、回放和模型概览|
+|val/server.py|验证接口、进度、回放和共享模型库|
 |src/performance.ts|限帧调度及每秒渲染帧数、仿真步数统计|
 |src/WaypointTools.tsx、src/waypoint-drag.ts|工具菜单、三轴投影、拖动与网格吸附|
 |src/container.ts、src/rotation-rings.ts、src/placement.ts|模型姿态、三维旋转环、放置预览和可见吸附点|

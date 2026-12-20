@@ -522,7 +522,11 @@ export function LeftPanel({
               disabled={locked}
               openFile={openFile}
             />
-            <a href="./api/example" download="example.py" title="下载示例算法">
+            <a
+              href="/val/api/example"
+              download="example.py"
+              title="下载示例算法"
+            >
               <ArrowDownToLine />
               示例
             </a>
@@ -778,7 +782,7 @@ export function LeftPanel({
       </div>
       <div className="branch">
         <Code2 />
-        val<span title={model.sha256}>SHA {model.sha256.slice(0, 8)}</span>
+        算法指纹<span title={model.sha256}>SHA {model.sha256.slice(0, 8)}</span>
       </div>
     </aside>
   );

@@ -1,16 +1,36 @@
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Simulation } from "./client";
-import type { Algorithm } from "./checkpoints";
+import { get, type Catalog } from "../val/ui/data";
+import { browserAlgorithm } from "../val/ui/runner";
 
-export type TestLaunch = {
-  checkpoint?: Algorithm;
-  safety?: boolean;
-  file?: Simulation["file"];
-};
+// Capture the applied controller once. A reconnect or a simulator telemetry
+// update must not replace the algorithm while a test is in progress.
+async function loadMode(client: Simulation, signal: AbortSignal) {
+  const custom = client.latestScene?.algorithm === "custom";
+  const checkpoint = custom ? client.checkpoint : undefined;
+  const file = custom && !checkpoint ? client.file : undefined;
+  const safety = checkpoint ? client.safety : undefined;
+  const [{ Validation }, initial, entry] = await Promise.all([
+    import("../val/ui/monitor"),
+    get<Catalog>("/val/api/catalog", signal),
+    file ? browserAlgorithm(new File([file.code], file.name)) : undefined,
+  ]);
+  // Do not silently select another algorithm if the server has restarted.
+  if (
+    checkpoint &&
+    !initial.algorithms.some(
+      (a) => a.id === checkpoint.id && a.sha256 === checkpoint.sha256,
+    )
+  ) {
+    initial.algorithms = [
+      { ...checkpoint, error: "当前模型已失效，请重新导入 .pt 文件" },
+      ...initial.algorithms.filter((a) => a.id !== checkpoint.id),
+    ];
+  }
+  return { Validation, props: { initial, checkpoint, safety, entry } };
+}
 
-// Keep the live world, editor and any browser-only script in this tab. Test
-// mode has its own rendering loop, controls and independent validation socket.
 export function TestMode({
   client,
   close,
@@ -18,32 +38,46 @@ export function TestMode({
   client: Simulation;
   close: () => void;
 }) {
-  const frame = useRef<HTMLIFrameElement>(null);
-  useLayoutEffect(() => {
-    const child = frame.current!.contentWindow!;
-    function receive(event: MessageEvent) {
-      if (event.origin !== location.origin || event.source !== child) return;
-      if (event.data === "val:close") close();
-      if (event.data !== "val:ready") return;
-      const launch: TestLaunch = {};
-      if (client.latestScene?.algorithm === "custom") {
-        if (client.checkpoint) {
-          launch.checkpoint = client.checkpoint;
-          launch.safety = client.safety;
-        } else launch.file = client.file;
-      }
-      child.postMessage({ type: "val:init", launch }, location.origin);
-    }
-    window.addEventListener("message", receive);
-    return () => window.removeEventListener("message", receive);
-  }, [client, close]);
+  const [mode, setMode] = useState<Awaited<ReturnType<typeof loadMode>>>();
+  const [error, setError] = useState("");
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setError("");
+    loadMode(client, signal).then(
+      (ready) => {
+        if (!signal.aborted) setMode(ready);
+      },
+      (err) => {
+        if (!signal.aborted)
+          setError(err instanceof Error ? err.message : String(err));
+      },
+    );
+    return () => controller.abort();
+  }, [client, attempt]);
+
+  // The simulator remains mounted and inert, preserving the current map and
+  // camera. Only the test view handles input until the operator returns.
   return createPortal(
-    <iframe
-      ref={frame}
+    <div
       className="testMode"
-      src="/val/?from=sim"
-      title="测试模式"
-    />,
+      role="dialog"
+      aria-modal="true"
+      aria-label="测试模式"
+    >
+      {mode ? (
+        <mode.Validation {...mode.props} leave={close} />
+      ) : (
+        <div className="testLoading">
+          <span role={error ? "alert" : "status"}>
+            {error ? "测试模式加载失败 · " + error : "正在加载测试模式…"}
+          </span>
+          {error && <button onClick={() => retry((n) => n + 1)}>重试</button>}
+          <button onClick={close}>返回仿真</button>
+        </div>
+      )}
+    </div>,
     document.body,
   );
 }

@@ -12,9 +12,8 @@ from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from .catalog import (
@@ -267,29 +266,18 @@ async def session(ws, library, runs):
         await asyncio.gather(listener, runner, return_exceptions=True)
 
 
-def serve(folder=HERE / "algorithms", runs=HERE / "runs", home=None):
-    from backend.main import app as simulator
-    from backend.main import stream as view_stream
-
-    app = FastAPI(
-        title="AeroSwarm · 验证", docs_url=None, redoc_url=None, openapi_url=None
-    )
-    register(app, folder, runs)
-    app.websocket("/ws/view")(view_stream)
-    app.mount("/", home or simulator)
-    return app
-
-
-def register(app, folder=HERE / "algorithms", runs=HERE / "runs"):
-    """Use one model library for the simulator and test mode on either entry point."""
+def register(app, folder, runs):
+    """Register validation APIs before the simulator mounts its static files."""
     folder = Path(folder).resolve()
     runs = Path(runs).resolve()
     gate = asyncio.Lock()
     library = app.state.models = install(app, folder)
 
-    @app.get("/val")
+    @app.get("/val", include_in_schema=False)
+    @app.get("/val/", include_in_schema=False)
     def redirect():
-        return RedirectResponse("/val/")
+        # Older bookmarks enter the same React view as the header button.
+        return RedirectResponse("/#test")
 
     @app.get("/val/api/catalog")
     def catalog():
@@ -359,5 +347,3 @@ def register(app, folder=HERE / "algorithms", runs=HERE / "runs"):
             )
         with suppress(RuntimeError, WebSocketDisconnect):
             await ws.close()
-
-    app.mount("/val", StaticFiles(directory=HERE / "web", html=True))

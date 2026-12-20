@@ -11,7 +11,7 @@ from urllib.parse import quote
 import numpy as np
 from fastapi.testclient import TestClient
 
-from val.server import serve
+from backend.main import create_app
 
 
 def checkpoint(kind="teacher", **extra):
@@ -32,7 +32,7 @@ class CheckpointTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
-        self.app = serve(self.folder, self.folder / "runs")
+        self.app = create_app(self.folder, self.folder / "runs")
         self.client = TestClient(self.app)
         self.addCleanup(self.client.close)
 
@@ -86,7 +86,7 @@ class CheckpointTests(unittest.TestCase):
             self.client.get("/val/api/catalog").json()["algorithms"][:3], [a, b, c]
         )
         self.assertEqual(list(self.folder.iterdir()), [])
-        with TestClient(serve(self.folder)) as other:
+        with TestClient(create_app(self.folder)) as other:
             self.assertEqual(other.get("/api/checkpoints").json(), [])
 
     def test_invalid_weights_and_missing_dependency(self):

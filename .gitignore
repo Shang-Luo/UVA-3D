@@ -3,4 +3,12 @@ __pycache__/
 node_modules/
 public/python/
 dist/
+# The prebuilt simulator and its on-demand test mode ship together.
+!/dist/
+/dist/*
+!/dist/index.html
+!/dist/assets/
+/dist/assets/*
+!/dist/assets/*.js
+!/dist/assets/*.css
 *.zip

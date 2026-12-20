@@ -109,9 +109,6 @@
   margin-left: auto;
   gap: 10px;
 }
-.lab .actions-lab .to-app {
-  color: #b9c7d7;
-}
 .lab .plain-button {
   border: 1px solid #343f4d;
   background: #1c242e;
@@ -934,9 +931,6 @@
   }
   .actions-lab {
     gap: 6px;
-  }
-  .lab .actions-lab .to-app {
-    display: none;
   }
 }
 @media (max-width: 760px) {

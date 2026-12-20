@@ -1,4 +1,4 @@
-"""A server-lifetime collection of validated policies, shared by both web pages."""
+"""A server-lifetime collection of policies shared by simulation and test modes."""
 
 import asyncio
 from hashlib import sha256
