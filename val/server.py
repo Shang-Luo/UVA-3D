@@ -13,24 +13,27 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import ValidationError
 
 from .catalog import HERE, MAX_SEED, Request, plan, preview
 from .parallel import policy_bytes, simulator
 from .problems import CASES, Problem
+from .reports import read_report, recover, save_report, store
 from .weights import install
 
 LOG = logging.getLogger("uvicorn.error")
 
 
-def store(path, data):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(
-        json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
-        encoding="utf-8",
-    )
-    tmp.replace(path)
+async def write_result(write, *args):
+    # Cancelling to_thread does not stop an in-flight filesystem operation.
+    # Drain it before releasing the run lock so a resume cannot race it.
+    task = asyncio.create_task(asyncio.to_thread(write, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
 
 def check_reply(response):
@@ -119,25 +122,37 @@ async def evaluate(send, request, library, runs, incoming):
         )
     request = request.for_policy(network)
     jobs = plan(request)
-    run_id = uuid4().hex
+    run_id = request.resume or uuid4().hex
     target = runs / run_id
-    target.mkdir(parents=True, exist_ok=False)
     manifest = {
         "id": run_id,
         "algorithm": meta,
-        "config": request.model_dump(exclude={"problem", "browser_name"}),
+        "config": request.model_dump(exclude={"problem", "browser_name", "resume"}),
         "total": len(jobs),
         "rows": [],
     }
-    store(target / "report.json", manifest)
+    if request.resume:
+        manifest["rows"] = await asyncio.to_thread(recover, target, manifest, jobs)
+    else:
+        target.mkdir(parents=True, exist_ok=False)
+    published = await write_result(save_report, target, manifest)
     total = len(jobs)
-    width = min(request.parallel, total)
-    await send({"type": "started", "id": run_id, "total": total, "parallel": width})
-    pending = enumerate(jobs)
+    restored = {row["index"] for row in manifest["rows"]}
+    completed = len(restored)
+    width = min(request.parallel, total - completed)
+    await send(
+        {
+            "type": "started",
+            "id": run_id,
+            "total": total,
+            "parallel": width,
+            "rows": list(manifest["rows"]),
+        }
+    )
+    pending = ((i, job) for i, job in enumerate(jobs) if i not in restored)
     active = {}
     report_lock = asyncio.Lock()
     weights = await asyncio.to_thread(policy_bytes, network) if width > 1 else None
-    completed = 0
 
     async def progress(current, snapshot=None):
         await send(
@@ -152,7 +167,7 @@ async def evaluate(send, request, library, runs, incoming):
         )
 
     async def worker(slot):
-        nonlocal completed
+        nonlocal completed, published
         async with simulator(request, meta, network, weights, width) as tick:
             for index, job in pending:
                 key, seed = job
@@ -184,14 +199,14 @@ async def evaluate(send, request, library, runs, incoming):
                             current["time"] = elapsed
                             await progress(current, snapshot)
                 row = {**trace["stats"], "run": run_id, "index": index}
-                await asyncio.to_thread(store, target / f"{index}.json", trace)
+                await write_result(store, target / f"{index}.json", trace)
                 del trace
                 # Completion order can differ from the plan. Persist the original
                 # index in each replay and serialize updates to the shared report.
                 async with report_lock:
                     manifest["rows"].append(row)
                     manifest["rows"].sort(key=lambda item: item["index"])
-                    await asyncio.to_thread(store, target / "report.json", manifest)
+                    published = await write_result(save_report, target, manifest)
                     del active[slot]
                     completed += 1
                     await send(
@@ -205,7 +220,12 @@ async def evaluate(send, request, library, runs, incoming):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-    await send({"type": "complete"})
+    message = {"type": "complete"}
+    if not published:
+        message["warning"] = (
+            "验证已完成。报告文件被占用，完整结果已保存至同目录的 report.pending.json。"
+        )
+    await send(message)
 
 
 async def session(ws, library, runs):
@@ -303,6 +323,12 @@ def register(app, folder, runs):
             r"(report|[0-9]{1,4})\.json", name
         ):
             raise HTTPException(404)
+        if name == "report.json":
+            try:
+                report = read_report(runs / run_id)
+            except ValueError as exc:
+                raise HTTPException(404) from exc
+            return JSONResponse(report, headers={"Cache-Control": "no-store"})
         path = runs / run_id / name
         if not path.is_file() or path.resolve() != path:
             raise HTTPException(404)

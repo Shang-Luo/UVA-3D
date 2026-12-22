@@ -55,6 +55,7 @@ PATTERNS = (
     "val/flight.py",
     "val/live.py",
     "val/parallel.py",
+    "val/reports.py",
     "val/server.py",
     "val/weights.py",
     "val/worker.py",

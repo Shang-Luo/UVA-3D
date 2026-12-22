@@ -147,9 +147,17 @@ export type Settings = {
 };
 export type Job = Settings & {
   algorithm: string;
+  resume?: string;
   browser_name?: string;
   scope: string;
   problem?: Problem;
+};
+export type Batch = {
+  id: string;
+  config: Job;
+  total: number;
+  rows: RecordRow[];
+  algorithm: Algorithm;
 };
 export type Scenario = {
   id: string;
@@ -174,6 +182,7 @@ export type ActiveTrial = {
   time: number;
 };
 export type Progress = {
+  warning?: string;
   active: ActiveTrial[];
   scope: string;
   done: number;

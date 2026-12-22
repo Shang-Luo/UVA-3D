@@ -142,6 +142,33 @@
 .test-panel .progress-label {
   font-size: 13px;
 }
+.test-panel .progress-label span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.test-panel .progress-label span:last-child {
+  white-space: nowrap;
+}
+.validation .launch .resume-batch {
+  flex-shrink: 0;
+  width: auto;
+  min-height: 28px;
+  padding: 0 9px;
+  gap: 5px;
+  color: var(--green);
+  border: 1px solid #367468;
+  background: #183833;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.validation .launch .resume-batch:hover {
+  background: #205147;
+}
+.validation .launch .resume-batch svg {
+  width: 12px;
+}
 .validation .case-panel .case-title {
   padding: 16px var(--pad-v) 11px;
 }

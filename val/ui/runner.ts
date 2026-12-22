@@ -35,7 +35,7 @@ export function run(
   job: Job,
   code: string | undefined,
   handlers: {
-    start: (total: number) => void;
+    start: (id: string, rows: RecordRow[]) => void;
     progress: (
       event: Pick<
         Progress,
@@ -114,7 +114,7 @@ export function run(
       const m = JSON.parse(data);
       switch (m.type) {
         case "started":
-          handlers.start(m.total);
+          handlers.start(m.id, m.rows ?? []);
           break;
         case "progress":
           handlers.progress(m);
@@ -130,7 +130,7 @@ export function run(
           handlers.result(m.row);
           break;
         case "complete":
-          finish("已完成");
+          finish("已完成", m.warning);
           break;
         case "stopped":
           finish("已停止");

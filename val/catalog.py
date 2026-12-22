@@ -31,6 +31,7 @@ class Request(Model):
     seed: int = Field(default=9000000, ge=0, le=MAX_SEED - 100)
     seconds: int = Field(default=60, ge=1, le=300)
     parallel: int = Field(default=1, ge=1, le=8, strict=True)
+    resume: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     problem: Problem | None = None
 
     def for_policy(self, network):

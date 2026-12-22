@@ -31,6 +31,7 @@ import { jsonFile, LayerMenu } from "../../src/ui";
 import { accelerationLimit, importCheckpoint } from "../../src/checkpoints";
 import {
   type Algorithm,
+  type Batch,
   type Catalog,
   type Flight,
   type Job,
@@ -118,6 +119,40 @@ function storageKey(m: Algorithm, s: Settings) {
 }
 type BrowserEntry = Awaited<ReturnType<typeof browserAlgorithm>>;
 
+function mergeBatch(
+  old: Results,
+  scope: string,
+  restored: RecordRow[],
+): Results {
+  const next: Results = Object.fromEntries(
+    Object.entries(old).filter(([key]) =>
+      scope === "all" ? key.startsWith("user-") : key !== scope,
+    ),
+  );
+  for (const row of restored) (next[row.case] ??= []).push(row);
+  return next;
+}
+
+async function previousBatch(
+  id: string,
+  model: Algorithm,
+  options: Settings,
+  signal?: AbortSignal,
+) {
+  if (!/^[0-9a-f]{32}$/.test(id)) throw Error("批次编号无效");
+  const batch = await get<Batch>("/val/api/run/" + id + "/report.json", signal);
+  if (
+    batch.id !== id ||
+    batch.algorithm.sha256 !== model.sha256 ||
+    batch.algorithm.kind !== model.kind
+  )
+    throw Error("请先选择原批次使用的算法或权重");
+  const keys = ["count", "seconds", "seed", "safety", "rate_limit"] as const;
+  if (keys.some((key) => batch.config[key] !== options[key]))
+    throw Error("请恢复原批次的测试点数、时限、种子和干预设置");
+  return batch;
+}
+
 export function Validation({
   initial,
   checkpoint,
@@ -162,6 +197,14 @@ export function Validation({
   const [results, setResults] = useState(() =>
     read<Results>(storageKey(model, opt), {}),
   );
+  const [resume, setResume] = useState<Batch>();
+  const batchKey = storageKey(model, opt) + ".batch";
+  // Before resume support, the only record of the batch ID was in each row.
+  const lastRun =
+    read<string>(batchKey, "") ||
+    Object.entries(results).find(
+      ([key, rows]) => !key.startsWith("user-") && rows.length,
+    )?.[1][0].run;
   // Completion order is not the test number. Keep the selected seed stable
   // when a lower-numbered trial finishes later.
   const [pickedSeed, setPickedSeed] = useState<number>();
@@ -189,6 +232,25 @@ export function Validation({
   const [importing, setImporting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const locked = busy || importing || refreshing;
+  useEffect(() => {
+    setResume(undefined);
+    if (busy || panel !== "tests" || !lastRun) return;
+    const ctrl = new AbortController();
+    previousBatch(lastRun, model, opt, ctrl.signal)
+      .then((batch) => {
+        if (
+          !ctrl.signal.aborted &&
+          batch.rows.length < batch.total &&
+          (batch.config.scope === "all" ||
+            catalog.cases.some((c) => c.id === batch.config.scope))
+        )
+          setResume(batch);
+      })
+      .catch(() => {
+        // Clearing the server's runs directory must not block new validations.
+      });
+    return () => ctrl.abort();
+  }, [busy, panel, lastRun, batchKey, catalog.cases]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [scene, setScene] = useState<Scene>();
@@ -291,6 +353,30 @@ export function Validation({
     else setRefreshing(true);
     try {
       if (file.name.toLowerCase().endsWith(".json")) {
+        if (
+          /^report(?:\.pending)?\.json$/i.test(file.name) &&
+          file.size < 2_000_000
+        ) {
+          // A dropped report identifies the run. Only the server supplies rows.
+          const hint = JSON.parse(await file.text());
+          if (hint?.id && Array.isArray(hint.rows)) {
+            const batch = await previousBatch(hint.id, model, opt);
+            const scope = batch.config.scope;
+            if (scope !== "all" && !catalog.cases.some((c) => c.id === scope))
+              throw Error("只能恢复当前题库的验证报告");
+            remember(batchKey, batch.id);
+            setResults((old) => mergeBatch(old, scope, batch.rows));
+            setProgress(undefined);
+            setPickedSeed(undefined);
+            setSelected(
+              scope === "all" ? (batch.rows[0]?.case ?? "straight") : scope,
+            );
+            setPlaying(false);
+            setPanel("tests");
+            setLeft(true);
+            return;
+          }
+        }
         const loaded = await readProblem(file);
         setCustom(loaded);
         setSelected(loaded.id);
@@ -341,12 +427,13 @@ export function Validation({
     }
     if (!mobile()) remember("val." + side, v);
   }
-  function start(scope: string) {
+  function start(scope: string, resumeId?: string) {
     if (panel === "setup" || locked || cancel.current || model.error) return;
     const all = scope === "all";
     const target = groups.find((g) => (all ? !g.imported : g.id === scope));
     if (!target) return;
     const job: Job = { ...opt, scope, algorithm: model.id };
+    if (resumeId) job.resume = resumeId;
     if (model.kind === "browser") job.browser_name = model.name;
     if (target.imported) {
       if (!custom || custom.id !== scope) return;
@@ -371,16 +458,22 @@ export function Validation({
       job,
       model.kind === "browser" ? local?.code : undefined,
       {
-        start: () => {
-          setResults((old) =>
-            Object.fromEntries(
-              Object.entries(old).filter(([key]) =>
-                all ? key.startsWith("user-") : key !== scope,
-              ),
-            ),
+        start: (id, restored) => {
+          if (!target.imported) remember(batchKey, id);
+          const restoredJobs = mergeBatch({}, scope, restored);
+          const next =
+            all && restored.length
+              ? (groups.find(
+                  (g) =>
+                    !g.imported && (restoredJobs[g.id]?.length ?? 0) < g.count,
+                ) ?? target)
+              : target;
+          setResults((old) => mergeBatch(old, scope, restored));
+          setProgress(
+            (p) => p && { ...p, done: restored.length, case: next.id },
           );
-          setSelected(target.id);
-          remember("val.scene", target.id);
+          setSelected(next.id);
+          remember("val.scene", next.id);
           setPickedSeed(undefined);
           resetPanel((v) => v + 1);
         },
@@ -428,8 +521,16 @@ export function Validation({
         },
         end: (status, err) => {
           cancel.current = undefined;
-          setProgress((p) => p && { ...p, status, active: [] });
-          if (err) setError(err);
+          setProgress(
+            (p) =>
+              p && {
+                ...p,
+                status,
+                active: [],
+                warning: status === "已完成" ? err : undefined,
+              },
+          );
+          if (err && status !== "已完成") setError(err);
         },
       },
     );
@@ -664,9 +765,7 @@ export function Validation({
       }
     >
       {dragging && (
-        <div className="file-drop">
-          松开以导入 .py 算法、.pt 模型或 .json 题目
-        </div>
+        <div className="file-drop">松开以导入算法、模型、题目或验证报告</div>
       )}
       <header className="lab-head" inert={!!popup}>
         <div className="wordmark">
@@ -770,6 +869,7 @@ export function Validation({
           }}
           activeSeed={activeSeed}
           pick={choose}
+          resume={resume}
           run={start}
           stop={() => cancel.current?.()}
           close={() => setLeft(false)}

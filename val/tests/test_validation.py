@@ -1,5 +1,6 @@
 """Regression tests for deferred execution, safety, replay and controller boundaries."""
 
+import errno
 import io
 import json
 import tempfile
@@ -16,6 +17,7 @@ from val.catalog import Request, plan, preview
 from val.example import step
 from val.flight import Flight
 from val.problems import CASES, builtin
+from val.reports import BACKUP, store
 
 
 class ValidationTests(unittest.TestCase):
@@ -48,6 +50,106 @@ class ValidationTests(unittest.TestCase):
                 events.append(msg)
                 if msg["type"] in ("complete", "error", "stopped"):
                     return events
+
+    def test_replace_retries_share_violations_but_never_truncates_the_reader(self):
+        path = self.root / "report.json"
+        store(path, {"old": True})
+        old_tmp = path.with_suffix(".tmp")
+        old_tmp.write_text("prior run")
+        replace = Path.replace
+        attempts = []
+
+        def busy(src, dest):
+            self.assertNotEqual(src, old_tmp)
+            self.assertEqual(src.parent, path.parent)
+            self.assertEqual(json.loads(path.read_text()), {"old": True})
+            attempts.append(src)
+            if len(attempts) <= 3:
+                exc = OSError("Windows sharing violation")
+                exc.winerror = (5, 32, 33)[len(attempts) - 1]
+                raise exc
+            return replace(src, dest)
+
+        with patch.object(Path, "replace", busy), patch("val.reports.sleep") as sleep:
+            store(path, {"new": True})
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(old_tmp.read_text(), "prior run")
+        self.assertEqual(json.loads(path.read_text()), {"new": True})
+        self.assertFalse(list(self.root.glob(".*.tmp")))
+
+        disk_full = OSError(errno.ENOSPC, "full")
+        with (
+            patch.object(Path, "replace", side_effect=disk_full) as write,
+            self.assertRaises(OSError) as raised,
+        ):
+            store(path, {})
+        self.assertIs(raised.exception, disk_full)
+        write.assert_called_once()
+        self.assertEqual(json.loads(path.read_text()), {"new": True})
+        self.assertFalse(list(self.root.glob(".*.tmp")))
+
+    def test_persistent_report_lock_preserves_parallel_results_and_api(self):
+        replace = Path.replace
+
+        def blocked(src, dest):
+            if dest.name == "report.json" and dest.exists():
+                raise PermissionError("locked by reader")
+            return replace(src, dest)
+
+        with patch.object(Path, "replace", blocked), patch("val.reports.sleep"):
+            events = self.run_job(count=4, parallel=2)
+        self.assertEqual(events[-1]["type"], "complete", events[-1])
+        self.assertIn(BACKUP, events[-1]["warning"])
+        run = events[0]["id"]
+        folder = self.runs / run
+        self.assertEqual(json.loads((folder / "report.json").read_text())["rows"], [])
+        api = f"/val/api/run/{run}/report.json"
+        report = self.client.get(api).json()
+        self.assertEqual(report, json.loads((folder / BACKUP).read_text()))
+        self.assertEqual([r["index"] for r in report["rows"]], [0, 1, 2, 3])
+        self.assertFalse(list(folder.glob("*.tmp")))
+
+        # After the handle closes, promote the complete backup without reruns.
+        events = self.run_job(count=4, resume=run)
+        self.assertEqual([e["type"] for e in events], ["started", "complete"])
+        self.assertEqual(events[0]["rows"], report["rows"])
+        self.assertFalse((folder / BACKUP).exists())
+        self.assertEqual(
+            json.loads((folder / "report.json").read_text())["rows"], report["rows"]
+        )
+
+    def test_resume_recovers_old_unreported_replay_and_runs_only_gaps(self):
+        events = self.run_job(count=3)
+        run = events[0]["id"]
+        folder = self.runs / run
+        path = folder / "report.json"
+        report = json.loads(path.read_text())
+        saved = report["rows"]
+        # Simulate one recorded row, one missing job and one completed replay
+        # which Windows prevented the old server from adding to the report.
+        (folder / "1.json").unlink()
+        store(path, {**report, "rows": saved[:1]})
+        before = (folder / "2.json").stat().st_mtime_ns
+        for overrides in (
+            {"seconds": 2},
+            {"seed": 99},
+            {"count": 4},
+            {"safety": False},
+            {"scope": "wall"},
+            {"resume": "../" + run},
+            {"algorithm": "browser-" + "0" * 64, "browser_name": "other.py"},
+        ):
+            failed = self.run_job(**({"count": 3, "resume": run} | overrides))
+            self.assertEqual(failed[0]["type"], "error")
+            self.assertEqual(json.loads(path.read_text())["rows"], saved[:1])
+        events = self.run_job(count=3, resume=run, parallel=5)
+        self.assertEqual(events[0]["rows"], [saved[0], saved[2]])
+        self.assertEqual(events[-1]["type"], "complete")
+        self.assertEqual(
+            [e["row"]["index"] for e in events if e["type"] == "result"], [1]
+        )
+        self.assertEqual((folder / "2.json").stat().st_mtime_ns, before)
+        self.assertEqual(json.loads(path.read_text())["rows"], saved)
 
     def test_cli_requires_explicit_listen_address_and_port(self):
         host = ["--host", "localhost"]

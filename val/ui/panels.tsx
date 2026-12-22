@@ -37,6 +37,7 @@ import {
 import type { Scene } from "../../src/types";
 import {
   type Algorithm,
+  type Batch,
   type Progress,
   type RecordRow,
   type Scenario,
@@ -346,6 +347,7 @@ export function LeftPanel({
   activeSeed,
   pick,
   total,
+  resume,
   run,
   stop,
   busy,
@@ -374,7 +376,8 @@ export function LeftPanel({
   activeSeed?: number;
   pick: (g: Scenario, r?: RecordRow, seed?: number) => void;
   total: number;
-  run: (scope: string) => void;
+  resume?: Batch;
+  run: (scope: string, resumeId?: string) => void;
   stop: () => void;
   busy: boolean;
   progress?: Progress;
@@ -387,8 +390,9 @@ export function LeftPanel({
   const list = useRef<HTMLDivElement>(null);
   const now = groups.find((g) => g.id === progress?.case);
   const disabled = locked || !!model.error;
-  const done = progress?.done ?? 0;
-  const n = progress?.total ?? total;
+  const pending = !busy && resume;
+  const done = pending ? pending.rows.length : (progress?.done ?? 0);
+  const n = pending ? pending.total : (progress?.total ?? total);
   const progressValue = Math.min(
     n,
     done + current.reduce((sum, t) => sum + t.time / options.seconds, 0),
@@ -562,13 +566,30 @@ export function LeftPanel({
             ? current.length > 1
               ? current.length + " 路并行 · " + ratio.toFixed(1) + "%"
               : now.label + " · " + progress!.time.toFixed(1) + " s"
-            : (progress?.status ?? "等待验证")}
+            : pending
+              ? (pending.config.scope === "all"
+                  ? "全部场景"
+                  : groups.find((g) => g.id === pending.config.scope)?.label) +
+                " · 未完成"
+              : (progress?.status ?? "等待验证")}
         </span>
+        {pending && (
+          <button
+            className="resume-batch"
+            disabled={disabled}
+            title="保留原批次的回放，只验证缺少的测试点"
+            onClick={() => run(pending.config.scope, pending.id)}
+          >
+            <Play fill="currentColor" />
+            继续验证
+          </button>
+        )}
         <span>
           {done} / {n}
         </span>
       </div>
       <progress aria-label="验证进度" value={progressValue} max={n} />
+      {progress?.warning && <small role="status">{progress.warning}</small>}
     </>
   );
   const runningSeeds = (g: Scenario) =>
@@ -630,7 +651,8 @@ export function LeftPanel({
               </span>
             </button>
           )}
-          {busy && progressBar}
+          {(busy || (progress?.warning && progress.scope === group.id)) &&
+            progressBar}
         </section>
         <div className="case-title">
           <h3>测试点</h3>
@@ -691,7 +713,7 @@ export function LeftPanel({
         <button
           disabled={locked}
           onClick={() => problemInput.current?.click()}
-          title="选择单机题目 JSON"
+          title="选择题目 JSON，或选择原批次的 report.json 恢复验证"
         >
           <FileJson2 />
           导入题目
