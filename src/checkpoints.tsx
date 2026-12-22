@@ -11,15 +11,24 @@ export type Algorithm = {
   model?: string;
   steps?: number;
   stage?: string;
+  action_space?: string;
+  max_accel?: number;
   experiment_d?: boolean;
   error?: string;
 };
+
+export function accelerationLimit(a?: Algorithm) {
+  return a?.action_space === "acceleration_flu_mps2_v1"
+    ? a.max_accel
+    : undefined;
+}
 
 export function modelInfo(a: Algorithm) {
   const kind =
     a.model === "teacher" ? "教师" : a.model === "student" ? "学生" : "无 GRU";
   return [
     kind,
+    accelerationLimit(a) ? "加速度" : "速度",
     a.experiment_d && "实验 D",
     (a.steps ?? 0).toLocaleString("en-US") + " 步",
   ]
@@ -28,7 +37,12 @@ export function modelInfo(a: Algorithm) {
 }
 
 export function modelOption(a: Algorithm) {
-  return a.name + " · " + (a.experiment_d ? "D · " : "") + a.sha256.slice(0, 8);
+  const label = accelerationLimit(a)
+    ? "加速度"
+    : a.experiment_d
+      ? "速度 · D"
+      : "速度";
+  return [a.name, label, a.sha256.slice(0, 8)].join(" · ");
 }
 
 export async function importCheckpoint(file: File): Promise<Algorithm> {

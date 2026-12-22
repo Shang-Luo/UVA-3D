@@ -8,6 +8,8 @@ from zipfile import ZipFile
 
 from fastapi import HTTPException, Request
 
+from training.adapter import ActionSpaceError
+
 from .catalog import HERE, MODEL_INSTALL_HINT, controllers
 from .flight import Network
 
@@ -78,6 +80,8 @@ class Library:
             network = Network(content)
         except ImportError as exc:
             raise HTTPException(503, MODEL_INSTALL_HINT) from exc
+        except ActionSpaceError as exc:
+            raise HTTPException(422, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(
                 422,

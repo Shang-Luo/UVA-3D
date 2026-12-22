@@ -16,9 +16,10 @@ def policy_bytes(network):
     if network is None:
         return None
     buf = BytesIO()
-    network.torch.save(
-        {"kind": network.metadata["model"], "model": network.model.state_dict()}, buf
-    )
+    state = {"kind": network.metadata["model"], "model": network.model.state_dict()}
+    if network.acceleration:
+        state["action_space"] = network.metadata["action_space"]
+    network.torch.save(state, buf)
     return buf.getvalue()
 
 

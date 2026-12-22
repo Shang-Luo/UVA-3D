@@ -6,6 +6,15 @@ import torch
 from torch import nn
 from torch.distributions import Independent, Normal
 
+from backend.engine import MAX_ACCEL
+
+from .adapter import ACCELERATION_EGO, VELOCITY_EGO
+
+
+def project_acceleration(u: torch.Tensor) -> torch.Tensor:
+    """Match the training branch's 3-D radial squash. Units are FLU m/s²."""
+    return MAX_ACCEL * u * torch.rsqrt(1 + u.square().sum(dim=-1, keepdim=True))
+
 
 def project(u: torch.Tensor) -> torch.Tensor:
     """Bound raw actions before the environment applies speed and safety limits."""
@@ -53,17 +62,20 @@ class SetEncoder(nn.Module):
 class Policy(nn.Module):
     """Four-stream PointNet + GRU. Each caller owns its recurrent state."""
 
-    def __init__(self, kind="teacher"):
+    def __init__(self, kind="teacher", *, acceleration=False):
         super().__init__()
         if kind not in ("teacher", "student", "no_gru"):
             raise ValueError(f"Unknown policy kind: {kind}")
         self.kind = kind
+        self.acceleration = acceleration
         width = 16 if kind == "student" else 32
         h = self.hidden_size = 4 * width
 
         self.lidar = SetEncoder(4, width, 2 * width, h)
         self.neighbors = SetEncoder(8, width, 2 * width)
-        self.ego = encoder(34, 2 * width, 2 * width)
+        self.ego = encoder(
+            ACCELERATION_EGO if acceleration else VELOCITY_EGO, 2 * width, 2 * width
+        )
         self.beacon = encoder(8, width, width)
         self.fusion = nn.Sequential(
             nn.Linear(9 * width, 6 * width), nn.LayerNorm(6 * width), nn.SiLU()

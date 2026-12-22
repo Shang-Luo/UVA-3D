@@ -28,7 +28,7 @@ import {
 import { defaultLayers, type Scene, type View } from "../../src/types";
 import { type LoadedProblem, readProblem, fromScene } from "../../src/problem";
 import { jsonFile, LayerMenu } from "../../src/ui";
-import { importCheckpoint } from "../../src/checkpoints";
+import { accelerationLimit, importCheckpoint } from "../../src/checkpoints";
 import {
   type Algorithm,
   type Catalog,
@@ -99,6 +99,11 @@ function rateKey(m: Algorithm) {
 function readRateLimit(m: Algorithm) {
   return read(rateKey(m), m.kind === "pt");
 }
+function effective(model: Algorithm, settings: Settings) {
+  return accelerationLimit(model)
+    ? { ...settings, safety: false, rate_limit: false }
+    : settings;
+}
 function storageKey(m: Algorithm, s: Settings) {
   return [
     "val.v2",
@@ -136,15 +141,19 @@ export function Validation({
       ) ??
       initial.algorithms.find((a) => !a.error)!,
   );
-  const [opt, setOpt] = useState(() => {
+  const [preferences, setPreferences] = useState(() => {
     const saved = read("val.options", defaults);
     return {
       ...defaults,
       ...saved,
-      safety: safety ?? saved.safety,
+      safety: accelerationLimit(model)
+        ? saved.safety
+        : (safety ?? saved.safety),
       rate_limit: readRateLimit(model),
     };
   });
+  const maxAccel = accelerationLimit(model);
+  const opt = effective(model, preferences);
   const [custom, setCustom] = useState<LoadedProblem>();
   const groups = scenarios(catalog, opt, custom);
   const total = catalog.cases.length * opt.count;
@@ -231,19 +240,30 @@ export function Validation({
     setPickedSeed(r?.seed ?? seed);
     if (mobile() && (r || seed !== undefined)) setLeft(false);
   }
-  function change(a: Algorithm, s: Settings) {
-    if (busy) return;
+  function saveOptions(a: Algorithm, s: Settings) {
+    // Direct controls must not overwrite preferences for a velocity policy.
+    if (maxAccel)
+      s = {
+        ...s,
+        safety: preferences.safety,
+        rate_limit: preferences.rate_limit,
+      };
     if (rateKey(a) !== rateKey(model))
       s = { ...s, rate_limit: readRateLimit(a) };
     remember(rateKey(a), s.rate_limit);
+    remember("val.options", s);
+    setPreferences(s);
+    return effective(a, s);
+  }
+  function change(a: Algorithm, s: Settings) {
+    if (busy) return;
+    const options = saveOptions(a, s);
     setError("");
     setModel(a);
-    setOpt(s);
     setProgress(undefined);
     setPlaying(false);
     remember("val.algorithm", a.id);
-    remember("val.options", s);
-    setResults(read<Results>(storageKey(a, s), {}));
+    setResults(read<Results>(storageKey(a, options), {}));
     setPickedSeed(undefined);
   }
   async function refresh() {
@@ -586,9 +606,13 @@ export function Validation({
         role="switch"
         aria-checked={opt.safety}
         aria-label="程序干预"
-        disabled={locked}
+        disabled={locked || !!maxAccel}
         onClick={() => change(model, { ...opt, safety: !opt.safety })}
-        title="控制传感器避障刹车。切换后单独记录结果，平台物理规则保持生效。"
+        title={
+          maxAccel
+            ? "加速度直控不启用程序干预"
+            : "控制传感器避障刹车。切换后单独记录结果，平台物理规则保持生效。"
+        }
       >
         {opt.safety ? <ShieldCheck /> : <ShieldOff />}程序干预
         <i />
@@ -598,9 +622,13 @@ export function Validation({
         role="switch"
         aria-checked={opt.rate_limit}
         aria-label="变化率限制"
-        disabled={locked}
+        disabled={locked || !!maxAccel}
         onClick={() => change(model, { ...opt, rate_limit: !opt.rate_limit })}
-        title="每 0.1 秒，水平速度指令最多变化 0.2 m/s，垂直最多变化 0.1 m/s。关闭后仍有速度上限和物理加速度限制。"
+        title={
+          maxAccel
+            ? "速度指令变化率限制不适用于加速度模型"
+            : "每 0.1 秒，水平速度指令最多变化 0.2 m/s，垂直最多变化 0.1 m/s。关闭后仍有速度上限和物理加速度限制。"
+        }
       >
         <Gauge />
         变化率限制
@@ -708,10 +736,7 @@ export function Validation({
           options={opt}
           configure={(s) => {
             if (s.seconds !== opt.seconds) change(model, s);
-            else {
-              setOpt(s);
-              remember("val.options", s);
-            }
+            else saveOptions(model, s);
           }}
           models={
             local
@@ -1045,6 +1070,7 @@ export function Validation({
         ) : (
           <Summary
             {...{ group, scene, progress, results, total }}
+            maxAccel={maxAccel}
             busy={locked}
             options={opt}
             change={(s) => change(model, s)}
@@ -1103,11 +1129,18 @@ export function Validation({
               busy={locked}
               change={(s) => change(model, s)}
             />
-            <p>
-              程序干预允许安全层按需减速或刹停。变化率限制控制每 0.1
-              秒的速度指令增量，水平最多 0.2 m/s，垂直最多 0.1
-              m/s。两项独立生效，结果分开保存。
-            </p>
+            {maxAccel ? (
+              <p>
+                加速度模型直接输出机体净加速度，上限 {maxAccel}{" "}
+                m/s²。程序干预和速度变化率限制固定关闭，越过禁飞高度判为碰撞。
+              </p>
+            ) : (
+              <p>
+                程序干预允许安全层按需减速或刹停。变化率限制控制每 0.1
+                秒的速度指令增量，水平最多 0.2 m/s，垂直最多 0.1
+                m/s。两项独立生效，结果分开保存。
+              </p>
+            )}
             <p>
               .py 脚本在浏览器运行，支持 Python 标准库。.pt
               权重发送到当前服务，仅在内存中保留至服务重启。请只导入可信文件。

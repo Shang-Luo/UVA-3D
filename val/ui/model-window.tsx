@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { BrainCircuit, GripHorizontal, Radio, X } from "lucide-react";
+import { accelerationLimit } from "../../src/checkpoints";
 import { decodePoints } from "./cloud";
 import {
   type Activation,
@@ -186,12 +187,20 @@ function Heatmap({ layer, name }: { layer: Activation; name: string }) {
   );
 }
 
-function Output({ decision }: { decision?: Decision | null }) {
-  const [mode, setMode] = useState("velocity");
+function Output({
+  decision,
+  maxAccel,
+}: {
+  decision?: Decision | null;
+  maxAccel?: number;
+}) {
+  const [mode, setMode] = useState("physical");
   const raw = mode === "mu";
-  const velocity = mode === "velocity";
+  const physical = mode === "physical";
   const values = raw ? decision?.mu : decision?.action;
-  const limit = raw ? Math.max(1, ...(values ?? []).map(Math.abs)) : 1;
+  const limit = raw
+    ? Math.max(1, ...(values ?? []).map(Math.abs))
+    : (maxAccel ?? 1);
   return (
     <div className="net-output">
       <div className="net-label">
@@ -201,7 +210,7 @@ function Output({ decision }: { decision?: Decision | null }) {
           value={mode}
           onChange={(e) => setMode(e.currentTarget.value)}
         >
-          <option value="velocity">m/s</option>
+          <option value="physical">{maxAccel ? "m/s²" : "m/s"}</option>
           <option value="action">动作 a</option>
           <option value="mu">原始 μ</option>
         </select>
@@ -209,15 +218,18 @@ function Output({ decision }: { decision?: Decision | null }) {
       {["前", "左", "上"].map((label, i) => {
         const v = values?.[i];
         const width = (50 * Math.abs(v ?? 0)) / limit;
+        const scale = raw
+          ? 1
+          : !physical
+            ? 1 / limit
+            : !maxAccel && i !== 2
+              ? 2
+              : 1;
         return (
           <div key={label} className="net-axis">
             <div>
               <span>{label}</span>
-              <b>
-                {v === undefined
-                  ? "—"
-                  : signed(v * (velocity && i !== 2 ? 2 : 1), 3)}
-              </b>
+              <b>{v === undefined ? "—" : signed(v * scale, 3)}</b>
             </div>
             <div className="net-track">
               <i
@@ -231,7 +243,13 @@ function Output({ decision }: { decision?: Decision | null }) {
         );
       })}
       <div className="net-units">
-        {raw ? "策略均值 μ" : velocity ? "机体目标速度" : "归一化动作"}
+        {raw
+          ? "策略均值 μ"
+          : !physical
+            ? "归一化动作"
+            : maxAccel
+              ? "机体净加速度"
+              : "机体目标速度"}
       </div>
     </div>
   );
@@ -240,9 +258,11 @@ function Output({ decision }: { decision?: Decision | null }) {
 const Inference = memo(function Inference({
   data,
   kind,
+  maxAccel,
 }: {
   data: ModelSnapshot;
   kind?: string;
+  maxAccel?: number;
 }) {
   const d = data.decision;
   return (
@@ -271,7 +291,7 @@ const Inference = memo(function Inference({
             </p>
           )}
         </div>
-        <Output decision={d} />
+        <Output decision={d} maxAccel={maxAccel} />
       </div>
       <div className="net-stats">
         <span title="从本次决策开始，未来 10 个控制周期的碰撞风险分数，未经概率校准。">
@@ -283,10 +303,18 @@ const Inference = memo(function Inference({
         <span title="价值网络对未来累计奖励的估计">
           价值 V<b>{d?.value?.toFixed(2) ?? "—"}</b>
         </span>
-        <span title="经过限速、变化率限制和安全层后实际下发的世界系合速度">
+        <span
+          title={
+            maxAccel
+              ? "作用于物理仿真的世界系合加速度"
+              : "经过限速、变化率限制和安全层后实际下发的世界系合速度"
+          }
+        >
           下发
           <b>
-            {data.executed ? speed(data.executed).toFixed(2) + " m/s" : "—"}
+            {data.executed && (!maxAccel || d)
+              ? speed(data.executed).toFixed(2) + (maxAccel ? " m/s²" : " m/s")
+              : "—"}
           </b>
         </span>
       </div>
@@ -486,7 +514,11 @@ export function ModelWindow({
           </button>
         </header>
         {data ? (
-          <Inference data={data} kind={model.model} />
+          <Inference
+            data={data}
+            kind={model.model}
+            maxAccel={accelerationLimit(model)}
+          />
         ) : (
           <div className="inspector-empty">
             <BrainCircuit />

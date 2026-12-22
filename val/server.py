@@ -117,8 +117,7 @@ async def evaluate(send, request, library, runs, incoming):
         meta, path, network = await asyncio.to_thread(
             library.resolve, request.algorithm
         )
-    if request.rate_limit is None:
-        request.rate_limit = network is not None
+    request = request.for_policy(network)
     jobs = plan(request)
     run_id = uuid4().hex
     target = runs / run_id

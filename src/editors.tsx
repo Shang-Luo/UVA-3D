@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   type Algorithm,
+  accelerationLimit,
   CheckpointButton,
   importCheckpoint,
   modelInfo,
@@ -597,6 +598,7 @@ export function Algorithms({
     models.find((m) => m.id === modelId) ??
     models.find((m) => !m.error) ??
     models[0];
+  const maxAccel = accelerationLimit(model);
   useEffect(() => {
     const controller = new AbortController();
     fetch("/api/checkpoints", { signal: controller.signal, cache: "no-store" })
@@ -740,18 +742,27 @@ export function Algorithms({
                 {modelInfo(model)} · {model.imported ? "服务内存" : "本机文件"}
               </small>
             )}
-            <div className="split setting">
-              程序干预
-              <Switch
-                on={safety}
-                title="程序干预"
-                toggle={() => setSafety(!safety)}
-              />
-            </div>
-            <small>
-              {model.experiment_d ? "实验 D 从竹林阶段起关闭干预。" : ""}
-              开启后可根据传感器数据降速或刹停。
-            </small>
+            {maxAccel ? (
+              <small>
+                单机加速度直控 · 上限 {maxAccel}{" "}
+                m/s²。程序干预关闭，飞越禁飞高度判为碰撞。
+              </small>
+            ) : (
+              <>
+                <div className="split setting">
+                  程序干预
+                  <Switch
+                    on={safety}
+                    title="程序干预"
+                    toggle={() => setSafety(!safety)}
+                  />
+                </div>
+                <small>
+                  {model.experiment_d ? "实验 D 从竹林阶段起关闭干预。" : ""}
+                  开启后可根据传感器数据降速或刹停。
+                </small>
+              </>
+            )}
           </div>
         )}
         {algo === "pt" && !model && !loading && (
@@ -830,6 +841,12 @@ def step(state):
                 cfg.drones[0].sensors.lidar.hz < 5)
             )
               return setErr("请先启用至少 5 Hz 的激光雷达。");
+            if (
+              algo === "pt" &&
+              maxAccel &&
+              (cfg.drones.length !== 1 || !cfg.waypoints.length)
+            )
+              return setErr("加速度模型需要单架无人机和至少一个航点。");
             client.file = algo === "pt" ? undefined : file;
             client.checkpoint = algo === "pt" ? model : undefined;
             client.safety = safety;

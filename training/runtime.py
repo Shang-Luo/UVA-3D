@@ -12,6 +12,8 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
+from .adapter import uses_acceleration
+
 
 def configure(seed: int, threads: int):
     torch.set_num_threads(threads)
@@ -65,7 +67,7 @@ def policy_load(path, device="cpu"):
     from .model import Policy
 
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    policy = Policy(checkpoint["kind"])
+    policy = Policy(checkpoint["kind"], acceleration=uses_acceleration(checkpoint))
     policy.load_state_dict(checkpoint["model"])
     return policy.to(device).eval(), checkpoint
 

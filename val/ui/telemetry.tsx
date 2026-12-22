@@ -78,6 +78,7 @@ export function Modal({
   );
 }
 function requestVector(frame: Sample, limits: Flight["limits"]): V | undefined {
+  if ("max_accel" in limits) return frame.decision?.action;
   return (
     frame.decision?.requested ??
     (frame.decision?.action?.map(
@@ -85,7 +86,7 @@ function requestVector(frame: Sample, limits: Flight["limits"]): V | undefined {
     ) as V | undefined)
   );
 }
-function SpeedPlot({
+function CommandPlot({
   limits,
   frames,
   at,
@@ -97,8 +98,11 @@ function SpeedPlot({
   seek: (t: number) => void;
 }) {
   const duration = Math.max(0.005, frames.at(-1)!.t);
+  const acceleration = "max_accel" in limits;
   const graph = useMemo(() => {
-    const values = frames.map((f) => speed(f.vel[0]));
+    const values = frames.map((f) =>
+      speed(acceleration ? f.executed : f.vel[0]),
+    );
     const requested = frames.map((f) => speed(requestVector(f, limits)));
     const hi = Math.max(
       1,
@@ -122,8 +126,8 @@ function SpeedPlot({
         ].join(","),
       )
       .join(" ");
-    return { points, hi, requestPath };
-  }, [frames, duration, limits]);
+    return { points, hi, requestPath, values };
+  }, [frames, duration, limits, acceleration]);
   return (
     <div
       className="plot"
@@ -136,7 +140,9 @@ function SpeedPlot({
         viewBox="0 0 260 64"
         preserveAspectRatio="none"
         role="img"
-        aria-label="请求速度与实际飞行速度"
+        aria-label={
+          acceleration ? "请求加速度与执行加速度" : "请求速度与实际飞行速度"
+        }
       >
         <defs>
           <linearGradient id="graph" x1="0" y1="0" x2="0" y2="1">
@@ -182,7 +188,7 @@ function SpeedPlot({
         />
         <circle
           cx={(at / duration) * 260}
-          cy={59 - (speed(frames[locate(frames, at)].vel[0]) / graph.hi) * 54}
+          cy={59 - (graph.values[locate(frames, at)] / graph.hi) * 54}
           r={3}
           stroke="#baffed"
           fill="#39e9b9"
@@ -202,6 +208,7 @@ function commandState(f: Sample, source: Sample) {
       ? (phases[source.phase as keyof typeof phases] ?? "平台接管")
       : "等待首帧";
   if (f.reason) return reasonLabel(f.reason);
+  if (f.applied_ticks === 0) return "未执行";
   if (!d.locked) return "信标失锁";
   if (d.approach) return "近点减速";
   if (d.slew) return "变化率限制";
@@ -229,6 +236,7 @@ export function Details({
 }) {
   const { f, source, d } = commandSample(flight, at);
   const limits = flight.limits;
+  const acceleration = "max_accel" in limits;
   const rateLimit = flight.rate_limit ?? !script;
   const vector = (label: string, v?: number[]) => (
     <tr key={label}>
@@ -241,7 +249,10 @@ export function Details({
     </tr>
   );
   return (
-    <Modal title="速度指令明细" close={close}>
+    <Modal
+      title={acceleration ? "加速度指令明细" : "速度指令明细"}
+      close={close}
+    >
       <div className="pop-body decision-info">
         <div className="decision-line">
           <span>
@@ -249,7 +260,48 @@ export function Details({
           </span>
           <b className={f.reason ? "warn" : "ok"}>{commandState(f, source)}</b>
         </div>
-        {script ? (
+        {acceleration ? (
+          <>
+            <p>
+              输入点云 {source.hits} 点。机体净加速度由策略均值 μ
+              计算，三轴合成上限 {limits.max_accel} m/s²。
+            </p>
+            <table>
+              <thead>
+                <tr>
+                  <th>机体系</th>
+                  <th>前</th>
+                  <th>左</th>
+                  <th>上</th>
+                </tr>
+              </thead>
+              <tbody>
+                {vector("原始 μ", d?.mu)}
+                {vector("请求 (m/s²)", d?.action)}
+              </tbody>
+              <thead>
+                <tr>
+                  <th>世界系</th>
+                  <th>东</th>
+                  <th>北</th>
+                  <th>上</th>
+                </tr>
+              </thead>
+              <tbody>
+                {vector("指令 (m/s²)", d ? f.command : undefined)}
+                {vector("执行 (m/s²)", d ? f.executed : undefined)}
+                {vector("速度 (m/s)", f.vel[0])}
+              </tbody>
+            </table>
+            <p>
+              {d
+                ? `该指令生效 ${f.applied_ticks} 个物理步。每步 5 ms，飞越禁飞高度判为碰撞。`
+                : f.t
+                  ? "该周期由平台控制。"
+                  : "尚未执行首条指令。"}
+            </p>
+          </>
+        ) : script ? (
           <>
             <p>
               输入点云 {source.hits} 点。脚本输出为东、北、上方向的目标速度。
@@ -331,14 +383,14 @@ export function Details({
         </p>{" "}
         <p>
           每 {Math.round(limits.step * 1000)} ms 决策一次。
-          {rateLimit && (
+          {rateLimit && !acceleration && (
             <>
               相对上次下发值，水平指令变化不超过{" "}
               {(limits.acc_xy * limits.step).toFixed(1)} m/s，垂直变化不超过{" "}
               {(limits.acc_z * limits.step).toFixed(1)} m/s。
             </>
           )}
-          {!script && "近点减速仍然生效。"}
+          {!script && !acceleration && "近点减速仍然生效。"}
           {flight.safety && "安全干预可更快减速。"}实际飞行受动力学约束。
         </p>
         {d?.value !== undefined && (
@@ -398,11 +450,15 @@ export function Telemetry({
 }) {
   const { f, source, d } = commandSample(flight, at),
     r = flight.stats;
+  const maxAccel =
+    "max_accel" in flight.limits ? flight.limits.max_accel : undefined;
+  const unit = maxAccel ? "m/s²" : "m/s";
+  const scale = maxAccel ?? 1;
   const rows = [
-    [script ? "算法请求" : "模型请求", requestVector(f, flight.limits)],
-    ["限速后", d ? f.command : undefined],
-    ["最终下发", f.executed],
-    ["实际速度", f.vel[0]],
+    [script ? "算法请求" : "模型请求", requestVector(f, flight.limits), unit],
+    [maxAccel ? "世界系指令" : "限速后", d ? f.command : undefined, unit],
+    ["最终下发", maxAccel && !d ? undefined : f.executed, unit],
+    ["实际速度", f.vel[0], "m/s"],
   ] as const;
   const restricted =
     f.reason || d?.slew || d?.approach || d?.world_clipped || (d && !d.locked);
@@ -425,7 +481,13 @@ export function Telemetry({
         </h3>
         <div className="power-title">
           <span>输出强度</span>
-          <span>{script ? "相对 12 m/s" : "机体系"}</span>
+          <span>
+            {script
+              ? "相对 12 m/s"
+              : maxAccel
+                ? `相对 ${maxAccel} m/s²`
+                : "机体系"}
+          </span>
         </div>
         <Power
           name="水平"
@@ -433,20 +495,24 @@ export function Telemetry({
             d?.requested
               ? Math.hypot(...d.requested.slice(0, 2)) / 12
               : d?.action
-                ? Math.hypot(d.action[0], d.action[1])
+                ? Math.hypot(d.action[0], d.action[1]) / scale
                 : undefined
           }
         />
         <Power
           name="垂直"
-          value={d?.requested ? d.requested[2] / 12 : d?.action?.[2]}
+          value={
+            d?.requested
+              ? d.requested[2] / 12
+              : d?.action && d.action[2] / scale
+          }
           signed
         />
         <div className="dispatch">
-          {rows.map(([label, v]) => (
+          {rows.map(([label, v, units]) => (
             <div key={label}>
               <small>{label}</small>
-              <strong>{v ? sign(speed(v)) : "—"}</strong> <em>m/s</em>
+              <strong>{v ? sign(speed(v)) : "—"}</strong> <em>{units}</em>
             </div>
           ))}
         </div>
@@ -484,11 +550,12 @@ export function Telemetry({
         </div>
         <div className="legend">
           <span />
-          实际速度
+          {maxAccel ? "执行加速度" : "实际速度"}
           <span className="ask-line" />
-          请求速度<small>m/s</small>
+          {maxAccel ? "请求加速度" : "请求速度"}
+          <small>{unit}</small>
         </div>
-        <SpeedPlot
+        <CommandPlot
           limits={flight.limits}
           frames={flight.frames}
           at={at}

@@ -10,7 +10,7 @@ from collections import deque
 
 import numpy as np
 
-from backend.engine import CONTROL_TICKS, Command
+from backend.engine import CONTROL_TICKS, MAX_ACCEL, Command
 from backend.model import HZ, Scene
 
 from .adapter import Adapter, Observation
@@ -19,6 +19,14 @@ from .safety import MAX_XY, MAX_Z, enforce
 
 SPEED = np.array([MAX_XY, MAX_XY, MAX_Z], dtype=np.float32)
 NETWORK = ("lidar", "neighbors", "radio")
+
+
+def goal_distance(state: Observation):
+    # A landing disk triggers handover at any altitude in acceleration training.
+    if state.kind == "land":
+        direction = state.rotation @ state.features["beacon"][:3]
+        return state.distance * math.hypot(*direction[:2])
+    return state.distance
 
 
 def step_reward(
@@ -31,17 +39,27 @@ def step_reward(
     passed: int,
     collision: bool,
     manual: bool,
+    *,
+    acceleration=False,
 ) -> float:
     """No progress across missing beacons or a goal change, even of the same kind."""
+    if acceleration and collision:
+        return -100.0
     reward = -30.0 if collision else 10.0 * passed
     if not manual:
         # Still deliver a platform-confirmed landing bonus or collision penalty.
         return reward
     reward -= 0.01
     if not passed and before.locked and after.locked:
-        reward += 2 * (before.distance - after.distance)
+        if not acceleration:
+            reward += 2 * (before.distance - after.distance)
+        elif before.kind == after.kind:
+            reward += 2 * (goal_distance(before) - goal_distance(after))
     if math.isfinite(clearance):
         reward -= 0.2 * min(1.0, max(0.0, (0.6 - clearance) / 0.6)) ** 2
+    if acceleration:
+        change = (command - previous) / MAX_ACCEL
+        return reward - 0.02 * (change @ change)
     change = (executed - previous) / SPEED
     correction = (command - executed) / SPEED
     return reward - 0.02 * (change @ change) - 0.05 * (correction @ correction)
@@ -64,6 +82,7 @@ class Env:
         blackout=0.0,
         *,
         scene: Scene | None = None,
+        acceleration=False,
     ):
         if stage not in STAGES:
             raise ValueError(f"未知课程 {stage!r}")
@@ -74,6 +93,7 @@ class Env:
         if not (0 <= drop <= 1 and 0 <= blackout <= 1):
             raise ValueError("drop 和 blackout 必须是 0 到 1 的概率")
         self.stage, self.scene, self.max_steps = stage, scene, max_steps
+        self.acceleration = acceleration
         self.delay, self.drop, self.blackout = delay, drop, blackout
         self._finished = True
 
@@ -94,7 +114,7 @@ class Env:
         # Keep fault and geometry RNG streams independent for paired comparisons.
         self.rng = np.random.default_rng([seed, 1])
         self.previous = np.zeros((self.n, 3), dtype=np.float32)
-        self.adapters = [Adapter() for _ in self.ids]
+        self.adapters = [Adapter(acceleration=self.acceleration) for _ in self.ids]
         self._queues = [deque() for _ in self.ids]
         self.valid = self._manual()
         return self._observe(np.zeros(self.n, dtype=bool))
@@ -169,42 +189,79 @@ class Env:
         """Apply the training controller. Replay experiments may override this hook."""
         return enforce(action, self.states[index], self.previous[index])
 
-    def step(self, actions):
-        if self._finished:
-            raise RuntimeError("开始下一回合前请调用 reset(seed)")
-        actions = np.asarray(actions, dtype=np.float32)
+    def _accelerate(self, actions):
+        """Hold the sensor-derived ENU acceleration until the next decision.
+
+        The platform can take over mid-interval. A rejected collision tick
+        never counts as an applied network command.
+        """
+        if actions.shape != (1, 3) or not np.linalg.norm(actions) <= MAX_ACCEL + 1e-5:
+            raise ValueError("动作必须为 [1, 3] 有限加速度，模长不超过 5.5 m/s²")
+        engine, obs = self.engine, self.states[0]
+        command = np.zeros_like(actions)
+        executed = np.zeros_like(actions)
+        clearance = np.full(1, np.inf, dtype=np.float32)
+        if self.valid[0]:
+            command[0] = obs.rotation @ actions[0]
+            if len(obs.points):
+                clearance[0] = np.linalg.norm(obs.points, axis=1).min()
+        ticks = 0
+        changed = False
+        for _ in range(CONTROL_TICKS):
+            direct = command if self.valid[0] and engine.missions[0].manual else None
+            if not engine.advance(acceleration=direct):
+                break
+            if direct is not None:
+                executed[:] = engine.acc
+                ticks += 1
+                changed |= not np.array_equal(executed, command)
+        reason = "acceleration_changed" if changed else ""
+        return command, executed, [reason], clearance, ticks
+
+    def _fly_velocity(self, actions):
         if actions.shape != (self.n, 3) or not np.isfinite(actions).all():
             raise ValueError(f"速度动作必须为 [{self.n}, 3] 有限数数组")
-
-        engine, valid, before = self.engine, self.valid, self.states
-        old_progress, previous = self._progress(), self.previous
-        command, executed = np.zeros_like(previous), np.zeros_like(previous)
+        command, executed = np.zeros_like(self.previous), np.zeros_like(self.previous)
         reasons = [""] * self.n
         clearance = np.full(self.n, np.inf, dtype=np.float32)
         for i in range(self.n):
-            if valid[i]:
+            if self.valid[i]:
                 command[i], executed[i], reasons[i], clearance[i] = self._resolve(
                     i, actions[i]
                 )
             else:
-                # Automatic descent, touchdown and lift-off are platform commands.
-                command[i] = executed[i] = engine.missions[i].velocity
+                command[i] = executed[i] = self.engine.missions[i].velocity
         self._dispatch(executed)
         for _ in range(CONTROL_TICKS):
-            if not engine.advance():
+            if not self.engine.advance():
                 break
+        return command, executed, reasons, clearance
+
+    def step(self, actions):
+        if self._finished:
+            raise RuntimeError("开始下一回合前请调用 reset(seed)")
+        actions = np.asarray(actions, dtype=np.float32)
+        engine, valid, before = self.engine, self.valid, self.states
+        old_progress, previous = self._progress(), self.previous
+        if self.acceleration:
+            command, executed, reasons, clearance, ticks = self._accelerate(actions)
+        else:
+            command, executed, reasons, clearance = self._fly_velocity(actions)
         self.steps += 1
 
         passed = self._progress() - old_progress
         switched = passed > 0
         self.valid = self._manual()
         self.previous = executed.copy()
-        self.previous[switched] = 0  # Engine cancels the previous beacon's command.
+        # The direct policy retains acceleration across transit beacons only.
+        self.previous[~self.valid if self.acceleration else switched] = 0
         obs = self._observe(switched | (self.valid & ~valid))
 
         collision = ""
         if engine.contact:
             collision = "peer" if engine.contact[1] in engine.world.ids else "obstacle"
+            if self.acceleration and engine.contact[1] == "禁飞高度":
+                collision = "ceiling"
         finished = np.array([m.done for m in engine.missions[: self.n]], dtype=bool)
         success = not collision and bool(finished.all())
         terminated = bool(collision or success or engine.blocked)
@@ -227,6 +284,7 @@ class Env:
                     int(passed[i]),
                     bool(collision),
                     valid[i],
+                    acceleration=self.acceleration,
                 )
                 for i in range(self.n)
             ],
@@ -249,4 +307,8 @@ class Env:
             "reason": reasons,
             "clearance": clearance,
         }
+        if self.acceleration:
+            info["applied_ticks"] = ticks
+            if collision:
+                info["time"] += 1 / HZ
         return obs, rewards, terminated, truncated, info

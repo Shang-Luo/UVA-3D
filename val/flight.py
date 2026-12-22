@@ -6,7 +6,7 @@ import math
 import numpy as np
 from pydantic import ValidationError
 
-from backend.engine import Command, limited
+from backend.engine import MAX_ACCEL, Command, limited
 from training.adapter import RANGE
 from training.env import SPEED, Env
 from training.safety import (
@@ -45,13 +45,15 @@ class Network:
     def __init__(self, path):
         import torch
 
-        from training.model import project
+        from training.model import project, project_acceleration
         from training.runtime import policy_load, tensor_obs
 
         torch.set_num_threads(1)
-        self.torch, self.project, self.tensor = torch, project, tensor_obs
+        self.torch, self.tensor = torch, tensor_obs
         self.model, data = policy_load(path, "cpu")
         self.metadata = checkpoint_metadata(data)
+        self.acceleration = self.model.acceleration
+        self.project = project_acceleration if self.acceleration else project
         if not all(torch.isfinite(p).all() for p in self.model.parameters()):
             raise ValueError("权重中含非有限数")
 
@@ -85,12 +87,12 @@ class Flight(Env):
         self.key, self.seed = job
         self.network = network
         self.meta = meta
+        request = request.for_policy(network)
         self.safety = request.safety
-        self.rate_limit = (
-            network is not None if request.rate_limit is None else request.rate_limit
-        )
+        self.rate_limit = request.rate_limit
         super().__init__(
             max_steps=request.seconds * 10,
+            acceleration=getattr(network, "acceleration", False),
             scene=request.problem.scene()
             if request.problem
             else preview(self.key, self.seed),
@@ -191,6 +193,10 @@ class Flight(Env):
             )
             if self.valid[0]:
                 self.proposal = proposal
+                if self.acceleration:
+                    proposal.update(
+                        locked=bool(self.states[0].locked), action=compact(action[0])
+                    )
         elif self.valid[0]:
             action = self.python_command(commands)
         else:
@@ -218,7 +224,7 @@ class Flight(Env):
             self._indices[data] = len(self.scans)
             self.scans.append(base64.b64encode(data).decode("ascii"))
         frame = {
-            "t": self.time,
+            "t": info["time"] if info else self.time,
             "pos": compact(eng.pos),
             "vel": compact(eng.vel),
             "rpy": compact(eng.rpy),
@@ -238,6 +244,8 @@ class Flight(Env):
             )
             if self.proposal is not None:
                 frame["decision"] = self.proposal
+            if self.acceleration:
+                frame["applied_ticks"] = info["applied_ticks"]
         self.frames.append(frame)
 
     def model_snapshot(self):
@@ -292,7 +300,9 @@ class Flight(Env):
             "safety": self.safety,
             "rate_limit": self.rate_limit,
             "algorithm": self.meta,
-            "limits": {
+            "limits": {"max_accel": MAX_ACCEL, "step": STEP}
+            if self.acceleration
+            else {
                 "xy": MAX_XY if self.network else 12,
                 "z": MAX_Z if self.network else 12,
                 "acc_xy": ACC_XY,

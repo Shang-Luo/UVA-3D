@@ -48,6 +48,7 @@ import {
 } from "./data";
 import { Modal } from "./telemetry";
 import {
+  accelerationLimit,
   CheckpointButton,
   modelInfo,
   modelOption,
@@ -534,6 +535,7 @@ export function LeftPanel({
             <small className="pt-note">
               {model.imported ? "服务内存" : "本机文件"} ·{" "}
               {model.sha256.slice(0, 8)}
+              {accelerationLimit(model) && " · 加速度直控，两个开关固定关闭"}
               {model.experiment_d && " · 竹林起训练时关闭干预"}
             </small>
           )}
@@ -800,6 +802,7 @@ export function LeftPanel({
 
 export function Summary({
   group,
+  maxAccel,
   scene,
   options,
   change,
@@ -810,6 +813,7 @@ export function Summary({
   close,
 }: {
   group: Scenario;
+  maxAccel?: number;
   scene?: Scene;
   options: Settings;
   change: (s: Settings) => void;
@@ -921,9 +925,11 @@ export function Summary({
         </dl>
         <p className="hint">{scenarioNote(group)}</p>
         <p className="hint">
-          {options.safety
-            ? "传感器检测到风险时，安全层可降低或暂停速度指令。"
-            : "安全层不再主动刹车。物理碰撞、限速和自动起降仍然生效。"}
+          {maxAccel
+            ? `机体加速度上限 ${maxAccel} m/s²。模型直接控制加速度，飞越禁飞高度判为碰撞，平台负责自动起降。`
+            : options.safety
+              ? "传感器检测到风险时，安全层可降低或暂停速度指令。"
+              : "安全层不再主动刹车。物理碰撞、限速和自动起降仍然生效。"}
         </p>
       </section>
     </aside>

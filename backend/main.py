@@ -92,9 +92,12 @@ def handle(engine, raw, view=False, library=None):
             and not (engine.contact or engine.finished or engine.blocked)
         ):
             engine.pilot.control(engine)
+        direct = None
         if engine.need_control:
-            break
-        if not engine.advance() or engine.finished or engine.blocked:
+            direct = engine.pilot.direct_command if engine.pilot else None
+            if direct is None:
+                break
+        if not engine.advance(acceleration=direct) or engine.finished or engine.blocked:
             break
     if engine.cfg.algorithm == "custom" and not view:
         result = engine.controller_frame()

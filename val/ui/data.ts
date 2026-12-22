@@ -27,15 +27,15 @@ export interface Decision {
   locked: boolean;
   action?: V;
   requested?: V;
-  desired: V;
-  slewed: V;
+  desired?: V;
+  slewed?: V;
   mu?: V;
   value?: number;
   risk?: number;
   activations?: { lidar: Activation; temporal: Activation };
-  world_clipped: boolean;
-  slew: boolean;
-  approach: boolean;
+  world_clipped?: boolean;
+  slew?: boolean;
+  approach?: boolean;
 }
 export interface Sample {
   scan: number;
@@ -48,6 +48,7 @@ export interface Sample {
   target: number;
   command?: V;
   executed?: V;
+  applied_ticks?: number;
   reason?: string;
   clearance?: number | null;
   distance: number;
@@ -60,13 +61,15 @@ export type Flight = {
   algorithm: Algorithm;
   frames: Sample[];
   scans: string[];
-  limits: {
-    xy: number;
-    z: number;
-    acc_xy: number;
-    acc_z: number;
-    step: number;
-  };
+  limits:
+    | { max_accel: number; step: number }
+    | {
+        xy: number;
+        z: number;
+        acc_xy: number;
+        acc_z: number;
+        step: number;
+      };
   scene: Scene;
   contact?: string[];
 };
@@ -107,15 +110,17 @@ export const elapsed = (v: number) => {
 export const reasonLabel = (v?: string) =>
   !v
     ? "正常放行"
-    : v === "coverage"
-      ? "感知覆盖不足"
-      : v === "emergency_brake"
-        ? "紧急制动"
-        : v === "scaled_0"
-          ? "制动至零"
-          : v.startsWith("scaled_")
-            ? "限速至 " + percent(Number(v.slice(7)))
-            : v;
+    : v === "acceleration_changed"
+      ? "加速度不一致"
+      : v === "coverage"
+        ? "感知覆盖不足"
+        : v === "emergency_brake"
+          ? "紧急制动"
+          : v === "scaled_0"
+            ? "制动至零"
+            : v.startsWith("scaled_")
+              ? "限速至 " + percent(Number(v.slice(7)))
+              : v;
 export function locate(samples: Sample[], t: number) {
   // Last time point before the display instant, including sub-tick contacts.
   let lo = 0,

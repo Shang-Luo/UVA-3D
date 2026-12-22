@@ -6,7 +6,9 @@ from pathlib import Path
 
 from pydantic import Field
 
+from backend.engine import MAX_ACCEL
 from backend.model import Model
+from training.adapter import ActionSpaceError, uses_acceleration
 
 from .problems import CASES, Problem, builtin
 
@@ -31,6 +33,14 @@ class Request(Model):
     parallel: int = Field(default=1, ge=1, le=8, strict=True)
     problem: Problem | None = None
 
+    def for_policy(self, network):
+        """Resolve legacy defaults and record the settings actually used."""
+        if getattr(network, "acceleration", False):
+            return self.model_copy(update={"safety": False, "rate_limit": False})
+        if self.rate_limit is None:
+            return self.model_copy(update={"rate_limit": network is not None})
+        return self
+
 
 def checkpoint_metadata(data):
     kind = data["kind"]
@@ -41,7 +51,9 @@ def checkpoint_metadata(data):
     if stage is not None and (not isinstance(stage, str) or len(stage) > 64):
         raise ValueError("训练阶段无效")
     info = {"model": kind, "steps": int(data.get("steps", 0)), "stage": stage}
-    if settings.get("experiment_d") is True:
+    if uses_acceleration(data):
+        info.update(action_space=data["action_space"], max_accel=MAX_ACCEL)
+    elif settings.get("experiment_d") is True:
         info["experiment_d"] = True
     return info
 
@@ -64,8 +76,10 @@ def identify(path, mtime, size):
             info.update(checkpoint_metadata(data))
         except ImportError:
             info["error"] = MODEL_INSTALL_HINT
+        except ActionSpaceError as exc:
+            info["error"] = str(exc)
         except Exception:  # noqa: BLE001 - one broken optional checkpoint must not hide the others
-            info["error"] = "请使用 train 分支生成的兼容检查点"
+            info["error"] = "请使用本项目训练保存的完整速度或加速度检查点"
     return info
 
 

@@ -13,12 +13,22 @@ class LivePilot:
 
     def __init__(self, scene, network, safety):
         self.network = network
-        self.safety = safety
+        self.acceleration = network.acceleration
+        if self.acceleration and (len(scene.drones) != 1 or not scene.waypoints):
+            raise ValueError("加速度模型需要单架无人机和至少一个航点")
+        self.safety = safety and not self.acceleration
         self.hidden = None
-        self.adapters = [Adapter(initial_yaw=d.yaw) for d in scene.drones]
+        self.adapters = [
+            Adapter(initial_yaw=d.yaw, acceleration=self.acceleration)
+            for d in scene.drones
+        ]
         self.previous = np.zeros((len(self.adapters), 3), dtype=np.float32)
         self.targets = [None] * len(self.adapters)
         self.manual = [True] * len(self.adapters)
+
+    @property
+    def direct_command(self):
+        return self.previous if self.acceleration else None
 
     def control(self, engine):
         if not engine.missions:
@@ -29,10 +39,11 @@ class LivePilot:
         drones = engine.control_state()["drones"]
         observations = []
         for i, (drone, mission) in enumerate(zip(drones, engine.missions, strict=True)):
-            # As in training.env, a handover invalidates the old beacon and
-            # velocity command but retains the actor's recurrent state.
+            # Retain acceleration across transit beacons, clear it for landing.
+            # Neither action type resets the actor's recurrent state here.
             switched = self.targets[i] is not None and self.targets[i] != mission.target
-            if switched:
+            clear_previous = not mission.manual if self.acceleration else switched
+            if clear_previous:
                 self.previous[i] = 0
             if drone["beacon"] is not None:
                 drone["beacon"]["time"] = now
@@ -54,6 +65,12 @@ class LivePilot:
         )
         if not np.isfinite(actions).all():
             raise ValueError("模型返回了无效的控制指令")
+        if self.acceleration:
+            # Hold the ENU vector across WebSocket calls, including short
+            # step requests. Automatic flight owns the interval after landing.
+            if engine.missions[0].manual:
+                self.previous[0] = observations[0].rotation @ actions[0]
+            return
         commands = {}
         for i, mission in enumerate(engine.missions):
             if not mission.manual:

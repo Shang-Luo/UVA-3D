@@ -11,9 +11,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from backend.engine import MAX_ACCEL
 from backend.geometry import PARTS, REACH, rotation
 from backend.model import AXES
 
+ACCELERATION_SPACE = "acceleration_flu_mps2_v1"
+VELOCITY_EGO = 34
+ACCELERATION_EGO = 40
 EPS = 1e-8
 RANGE = 60.0
 RAYS = 594
@@ -22,6 +26,24 @@ MAX_PEERS = 16
 BEACON_TTL = 0.30
 DIRECTIONS = tuple(AXES)
 UNIT = np.asarray([AXES[d] for d in DIRECTIONS], np.float32)
+
+
+class ActionSpaceError(ValueError):
+    """A public diagnostic for an unsupported or inconsistent checkpoint."""
+
+
+def uses_acceleration(checkpoint):
+    """Never guess physical units from a filename, stage or experiment label."""
+    space = checkpoint.get("action_space")
+    if space not in (None, ACCELERATION_SPACE):
+        raise ActionSpaceError("未知的动作类型，请使用本项目的速度或加速度检查点")
+    if checkpoint.get("args", {}).get("action_space", space) != space:
+        raise ActionSpaceError("检查点与训练参数中的动作类型不一致")
+    acceleration = space == ACCELERATION_SPACE
+    expected = ACCELERATION_EGO if acceleration else VELOCITY_EGO
+    if checkpoint["model"]["ego.0.weight"].shape[1] != expected:
+        raise ActionSpaceError("动作类型与输入维度不一致，请使用完整的训练检查点")
+    return acceleration
 
 
 @dataclass(slots=True)
@@ -134,7 +156,8 @@ def _neighbors(packets, align):
 class Adapter:
     """Use a fresh instance at episode reset; retain it on waypoint switch."""
 
-    def __init__(self, initial_yaw=0.0):
+    def __init__(self, initial_yaw=0.0, *, acceleration=False):
+        self.acceleration = acceleration
         self.timestamps = {}  # source -> (sample time, receive time)
         self.degraded = set()
         self._untimed = {}
@@ -298,7 +321,9 @@ class Adapter:
             drone, now, switched, rot
         )
 
-        ego = np.zeros(34, np.float32)
+        ego = np.zeros(
+            ACCELERATION_EGO if self.acceleration else VELOCITY_EGO, np.float32
+        )
         endpoints = []
         for i, name in enumerate(DIRECTIONS):
             t, value = self._tof.get(name, (-math.inf, 0))
@@ -315,11 +340,13 @@ class Adapter:
             and self._age("beacon", now) <= 0.1 + EPS
         )
         previous_body = np.asarray(previous, np.float32) @ rot
-        velocity = (
-            (self._measured @ rot).astype(np.float32)
-            if reliable
-            else previous_body.copy()
-        )
+        if reliable:
+            velocity = (self._measured @ rot).astype(np.float32)
+        elif self.acceleration:
+            # An acceleration command cannot stand in for measured velocity.
+            velocity = np.zeros(3, np.float32)
+        else:
+            velocity = previous_body.copy()
         if flow and now - flow[-1][0] <= 0.06 + EPS:
             ego[18:20] = np.mean([x for _, x in flow], axis=0) / 3
             velocity[:2] = flow[-1][1]
@@ -332,7 +359,12 @@ class Adapter:
             ego[27] = 1
             # Downward ranging is gravity aligned even when pitching.
             endpoints.append(-height * rot[2])
-        ego[22:25] = previous_body / 3
+        if self.acceleration:
+            ego[22:25] = previous_body / MAX_ACCEL
+            ego[34:37] = np.clip(velocity / 6, -2, 2)
+            ego[37:40] = rot[2]  # world up in the gyro-derived FLU frame
+        else:
+            ego[22:25] = previous_body / 3
         np.clip(ego[12:25], -2, 2, out=ego[12:25])
 
         scan_age, peer_age = self._age("lidar", now), self._age("neighbors", now)

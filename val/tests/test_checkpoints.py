@@ -12,14 +12,20 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
+from training.adapter import ACCELERATION_SPACE
 
 
-def checkpoint(kind="teacher", **extra):
+def checkpoint(kind="teacher", *, acceleration=False, **extra):
     import torch
 
     from training.model import Policy
 
-    state = Policy(kind).state_dict()
+    state = Policy(kind, acceleration=acceleration).state_dict()
+    if acceleration:
+        extra.setdefault("action_space", ACCELERATION_SPACE)
+        # Fixed mean. The reference radial projection gives exactly 3.3 m/s².
+        state["actor.2.weight"].zero_()
+        state["actor.2.bias"].copy_(torch.tensor([0.75, 0.0, 0.0]))
     buf = io.BytesIO()
     torch.save(
         {"kind": kind, "model": state, "steps": 125, "stage": "forest"} | extra, buf
@@ -49,6 +55,145 @@ class CheckpointTests(unittest.TestCase):
 
     def models(self):
         return self.client.get("/api/checkpoints").json()
+
+    def test_action_contract_is_checked_for_web_and_local_models(self):
+        for data in (
+            checkpoint(action_space=ACCELERATION_SPACE),
+            checkpoint(acceleration=True, action_space=None),
+            checkpoint(acceleration=True, action_space="unknown"),
+            checkpoint(acceleration=True, args={"action_space": "unknown"}),
+        ):
+            response = self.upload(data)
+            self.assertEqual(response.status_code, 422)
+            self.assertIn("动作类型", response.json()["detail"])
+        self.assertEqual(self.models(), [])
+        for kind in ("teacher", "student", "no_gru"):
+            data = checkpoint(kind, acceleration=True)
+            meta = self.upload(data, "renamed.pt").json()
+            self.assertEqual(meta["model"], kind)
+            self.assertEqual(meta["action_space"], "acceleration_flu_mps2_v1")
+            self.assertEqual(meta["max_accel"], 5.5)
+            name = kind + ".pt"
+            (self.folder / name).write_bytes(data)
+            local = next(m for m in self.models() if m["name"] == name)
+            self.assertEqual(local["action_space"], meta["action_space"])
+            self.assertEqual(local["sha256"], meta["sha256"])
+            _, _, net = self.app.state.models.resolve(local["id"])
+            self.assertTrue(net.acceleration)
+
+    def test_direct_acceleration_matches_live_and_worker_and_bypasses_velocity(self):
+        from val.catalog import Request, preview
+        from val.flight import Flight, Network
+        from val.parallel import policy_bytes
+
+        meta = self.upload(checkpoint(acceleration=True)).json()
+        _, _, net = self.app.state.models.resolve(meta["id"])
+        worker = Network(io.BytesIO(policy_bytes(net)))
+        req = Request(
+            algorithm=meta["id"],
+            scope="straight",
+            seconds=1,
+            safety=True,
+            rate_limit=True,
+        )
+        job = ("straight", req.seed)
+        f = Flight(job, req, meta, worker)
+        self.assertEqual(f.observation["ego"].shape, (1, 40))
+        np.testing.assert_array_equal(f.observation["ego"][0, 34:], [0, 0, 0, 0, 0, 1])
+        with (
+            patch("val.flight.protect", side_effect=AssertionError),
+            patch("val.flight._slew", side_effect=AssertionError),
+            patch("backend.engine.Engine.guidance", side_effect=AssertionError),
+            patch("backend.engine.limit_ascent", side_effect=AssertionError),
+            self.client.websocket_connect("/ws/view") as ws,
+        ):
+            cfg = preview(*job).model_dump(mode="json")
+            ws.send_json({"scene": cfg, "checkpoint": meta["id"], "safety": True})
+            self.assertTrue(ws.receive_json()["loaded"])
+            for i in range(10):
+                f.advance()
+                if i == 0:
+                    frame = f.frames[-1]
+                    self.assertEqual(frame["decision"]["action"], [3.3, 0, 0])
+                    self.assertEqual(frame["executed"], [3.3, 0, 0])
+                    self.assertEqual(frame["applied_ticks"], 20)
+                    np.testing.assert_allclose(f.engine.vel, [[0.33, 0, 0]], atol=1e-6)
+                    rot = f.states[0].rotation
+                    ego = f.observation["ego"][0]
+                    np.testing.assert_allclose(ego[22:25], 0.6 * rot[0], atol=1e-6)
+                    np.testing.assert_allclose(ego[34:37], f.states[0].velocity / 6)
+                    np.testing.assert_allclose(ego[37:40], rot[2])
+                for steps in (7, 13):
+                    ws.send_json({"steps": steps})
+                    live = ws.receive_json()
+                self.assertFalse(live["needControl"])
+                np.testing.assert_array_equal(
+                    live["drones"][0]["position"], f.engine.pos[0]
+                )
+        self.assertGreater(np.linalg.norm(f.engine.vel), 2)
+        self.assertFalse(f.safety or f.rate_limit)
+        self.assertEqual(f.result()["stats"]["interventions"], 0)
+        self.assertEqual(f.result()["limits"], {"max_accel": 5.5, "step": 0.1})
+
+    def test_acceleration_ceiling_is_a_contact_even_with_legacy_defaults(self):
+        import torch
+
+        from training.model import Policy
+
+        state = Policy(acceleration=True).state_dict()
+        state["actor.2.weight"].zero_()
+        state["actor.2.bias"].copy_(torch.tensor([0.0, 0.0, 2.0]))
+        meta = self.upload(checkpoint(acceleration=True, model=state)).json()
+        with self.client.websocket_connect("/val/ws") as ws:
+            ws.send_json(
+                {"algorithm": meta["id"], "scope": "straight", "count": 1, "seconds": 3}
+            )
+            while True:
+                event = ws.receive_json()
+                self.assertNotEqual(event["type"], "error", event)
+                if event["type"] == "result":
+                    row = event["row"]
+                if event["type"] == "complete":
+                    break
+        self.assertEqual(row["collision"], "ceiling")
+        self.assertEqual(row["interventions"], 0)
+        api = "/val/api/run/" + row["run"]
+        config = self.client.get(api + "/report.json").json()["config"]
+        trace = self.client.get(api + "/0.json").json()
+        for data in (config, trace):
+            self.assertIs(data["safety"], False)
+            self.assertIs(data["rate_limit"], False)
+        self.assertEqual(trace["contact"][1], "禁飞高度")
+        self.assertEqual(trace["frames"][-1]["t"], row["time"])
+        self.assertLess(trace["frames"][-1]["applied_ticks"], 20)
+
+    def test_acceleration_yields_to_automatic_landing_and_relaunch(self):
+        from backend.model import Aircraft, Scene, Waypoint
+        from training.env import Env
+
+        scene = Scene(
+            drones=[Aircraft(id="one", start=(0, 0, 2))],
+            obstacles=[],
+            waypoints=[
+                Waypoint(kind="land", position=(1, 0, 0), radius=0.6),
+                (2, 0, 2),
+            ],
+        )
+        env = Env(scene=scene, acceleration=True, max_steps=160)
+        env.reset(6)
+        phases = set()
+        for _ in range(160):
+            # Counter the residual climb after automatic takeoff.
+            dz = -0.24 if "takeoff" in phases else 0
+            _, _, end, cut, info = env.step([[1, 0, dz]])
+            phases.add(env.engine.missions[0].phase)
+            if not info["valid"][0]:
+                self.assertEqual(info["applied_ticks"], 0)
+                np.testing.assert_array_equal(env.previous, np.zeros((1, 3)))
+            if end or cut:
+                break
+        self.assertTrue(info["success"])
+        self.assertTrue({"landed", "takeoff", "complete"} <= phases)
 
     def test_rejected_uploads_never_write_or_execute(self):
         self.assertEqual(self.upload(b"", "x.pt").status_code, 400)
