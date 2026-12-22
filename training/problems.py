@@ -236,11 +236,29 @@ def builtin(case: str, seed: int) -> Problem:
 
     if not goals:
         target(length / 2, end_y, altitude)
-    # Closed perimeter, including *both* ends. Never depend on a controller
-    # respecting a geofence or on optional safety intervention.
+    # P0 end clearance. Only open courses can widen without bypassing a gate,
+    # bamboo row or full-width barrier. Keep the original obstacle geometry.
+    end_clearance = 12
+    outer_half = 15 if case in {"straight", "wall"} else half
     for sign in (-1, 1):
-        block("boundary", 0, sign * (half + 0.25), length + 7, 0.5, 0, limit + 0.5)
-        block("boundary", sign * (length / 2 + 3.25), 0, 0.5, half * 2, 0, limit + 0.5)
+        block(
+            "boundary",
+            0,
+            sign * (outer_half + 0.25),
+            length + 2 * end_clearance + 1,
+            0.5,
+            0,
+            limit + 0.5,
+        )
+        block(
+            "boundary",
+            sign * (length / 2 + end_clearance + 0.25),
+            0,
+            0.5,
+            outer_half * 2,
+            0,
+            limit + 0.5,
+        )
 
     return Problem(
         format="aeroswarm.problem",
