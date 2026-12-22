@@ -31,7 +31,8 @@ def segments(x, length):
 
 
 class Rollout:
-    def __init__(self, vec, policy, teacher, device, bar=None):
+    def __init__(self, vec, policy, teacher, device, bar=None, reward_scale=1.0):
+        self.reward_scale = reward_scale
         self.vec, self.policy, self.teacher, self.device = vec, policy, teacher, device
         self.bar = bar
         self.hidden = torch.zeros(1, vec.size, policy.hidden_size, device=device)
@@ -78,6 +79,20 @@ class Rollout:
                     single(final, device), self.hidden.index_select(1, ids.to(device))
                 )
                 endpoints.append((ids, t, last["value"][:, 0].cpu()))
+            if "command_velocity" in infos[0]:
+                old.update(
+                    proposed_velocity=np.concatenate([i["command"] for i in infos]),
+                    command_velocity=np.stack([i["command_velocity"] for i in infos]),
+                    executed_velocity=np.concatenate([i["executed"] for i in infos]),
+                    applied_ticks=np.asarray([i["applied_ticks"] for i in infos]),
+                    platform_ticks=np.asarray([i["platform_ticks"] for i in infos]),
+                    brake_code=np.asarray(
+                        [
+                            {"": 0, "near_rest": 1, "swept_brake": 2}[i["reason"][0]]
+                            for i in infos
+                        ]
+                    ),
+                )
             old.update(
                 reward=reward,
                 # Stop return & risk propagation for a finished aircraft even if
@@ -103,7 +118,7 @@ class Rollout:
         for ids, t, values in endpoints:
             following[ids, t] = values
         adv, buffer["returns"] = advantages(
-            buffer["reward"],
+            buffer["reward"] * self.reward_scale,
             buffer["value"],
             following,
             buffer["term"],

@@ -28,7 +28,11 @@ export function modelInfo(a: Algorithm) {
     a.model === "teacher" ? "教师" : a.model === "student" ? "学生" : "无 GRU";
   return [
     kind,
-    accelerationLimit(a) ? "加速度" : "速度",
+    accelerationLimit(a)
+      ? "加速度"
+      : a.action_space === "velocity_flu_mps_v1"
+        ? "速度 · 40 维"
+        : "速度",
     a.experiment_d && "实验 D",
     (a.steps ?? 0).toLocaleString("en-US") + " 步",
   ]

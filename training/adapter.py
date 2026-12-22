@@ -16,6 +16,7 @@ from backend.geometry import PARTS, REACH, rotation
 from backend.model import AXES
 
 ACCELERATION_SPACE = "acceleration_flu_mps2_v1"
+VELOCITY_SPACE = "velocity_flu_mps_v1"
 VELOCITY_EGO = 34
 ACCELERATION_EGO = 40
 EPS = 1e-8
@@ -35,12 +36,12 @@ class ActionSpaceError(ValueError):
 def uses_acceleration(checkpoint):
     """Never guess physical units from a filename, stage or experiment label."""
     space = checkpoint.get("action_space")
-    if space not in (None, ACCELERATION_SPACE):
+    if space not in (None, ACCELERATION_SPACE, VELOCITY_SPACE):
         raise ActionSpaceError("未知的动作类型，请使用本项目的速度或加速度检查点")
     if checkpoint.get("args", {}).get("action_space", space) != space:
         raise ActionSpaceError("检查点与训练参数中的动作类型不一致")
     acceleration = space == ACCELERATION_SPACE
-    expected = ACCELERATION_EGO if acceleration else VELOCITY_EGO
+    expected = ACCELERATION_EGO if space is not None else VELOCITY_EGO
     if checkpoint["model"]["ego.0.weight"].shape[1] != expected:
         raise ActionSpaceError("动作类型与输入维度不一致，请使用完整的训练检查点")
     return acceleration
@@ -156,8 +157,9 @@ def _neighbors(packets, align):
 class Adapter:
     """Use a fresh instance at episode reset; retain it on waypoint switch."""
 
-    def __init__(self, initial_yaw=0.0, *, acceleration=False):
+    def __init__(self, initial_yaw=0.0, *, acceleration=False, velocity40=False):
         self.acceleration = acceleration
+        self.extended = acceleration or velocity40
         self.timestamps = {}  # source -> (sample time, receive time)
         self.degraded = set()
         self._untimed = {}
@@ -321,9 +323,7 @@ class Adapter:
             drone, now, switched, rot
         )
 
-        ego = np.zeros(
-            ACCELERATION_EGO if self.acceleration else VELOCITY_EGO, np.float32
-        )
+        ego = np.zeros(ACCELERATION_EGO if self.extended else VELOCITY_EGO, np.float32)
         endpoints = []
         for i, name in enumerate(DIRECTIONS):
             t, value = self._tof.get(name, (-math.inf, 0))
@@ -359,12 +359,10 @@ class Adapter:
             ego[27] = 1
             # Downward ranging is gravity aligned even when pitching.
             endpoints.append(-height * rot[2])
-        if self.acceleration:
-            ego[22:25] = previous_body / MAX_ACCEL
+        ego[22:25] = previous_body / (MAX_ACCEL if self.acceleration else 3)
+        if self.extended:
             ego[34:37] = np.clip(velocity / 6, -2, 2)
             ego[37:40] = rot[2]  # world up in the gyro-derived FLU frame
-        else:
-            ego[22:25] = previous_body / 3
         np.clip(ego[12:25], -2, 2, out=ego[12:25])
 
         scan_age, peer_age = self._age("lidar", now), self._age("neighbors", now)

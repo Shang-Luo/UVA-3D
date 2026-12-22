@@ -449,6 +449,11 @@ def _run(args, stream, stage, label, run, path):
 
 
 def main(argv=None):
+    params = sys.argv[1:] if argv is None else argv
+    if "--course" in params:
+        from .course.assessment import main as course_eval
+
+        return course_eval([x for x in params if x != "--course"])
     args = _args(argv)
     configure(args.seed, args.threads)
     args.out.mkdir(exist_ok=True, parents=True)

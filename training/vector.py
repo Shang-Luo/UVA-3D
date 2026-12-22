@@ -99,11 +99,39 @@ class _Slot:
         return obs, rewards, terminated, truncated, info, final, result, trace
 
 
+def _slot(index, seed, config, render):
+    if "lesson" in config:
+        from .course.episode import CourseSlot
+
+        return CourseSlot(index, seed, config)
+    return _Slot(index, seed, config, render)
+
+
 def _serve(pipe, indices, seed, config, render):
     try:
-        slots = [_Slot(i, seed, config, render) for i in indices]
+        slots = (
+            [_slot(i, seed, config, render) for i in indices]
+            if config is not None
+            else []
+        )
+        assessment = None
         pipe.send([s.reset() for s in slots])
         while (actions := pipe.recv()) is not None:
+            if isinstance(actions, tuple):
+                task, *args = actions
+                if task == "eval_reset":
+                    from .course.episode import AssessmentBatch
+
+                    assessment = AssessmentBatch(*args)
+                    pipe.send(assessment.observations())
+                elif task == "eval_step" and assessment is not None:
+                    pipe.send(assessment.step(*args))
+                else:
+                    raise ValueError("Unknown validation request")
+                continue
+            if isinstance(actions, str) and actions == "snapshot":
+                pipe.send([s.snapshot() for s in slots])
+                continue
             pipe.send([s.step(a) for s, a in zip(slots, actions, strict=True)])
     except (EOFError, BrokenPipeError, KeyboardInterrupt):
         pass
@@ -123,7 +151,7 @@ class VectorEnv:
         self.slots = []
         try:
             if workers == 0:
-                self.slots = [_Slot(i, seed, config, render) for i in range(count)]
+                self.slots = [_slot(i, seed, config, render) for i in range(count)]
                 rows = [s.reset() for s in self.slots]
             else:
                 ctx = get_context("spawn")
@@ -140,6 +168,8 @@ class VectorEnv:
                     self.pipes.append(parent)
                     self.processes.append(proc)
                 rows = self.receive()
+            if config is None:
+                return  # Standalone evaluation uses only the worker pool.
             self.obs = stack(rows)
             self.agents = self.obs["ego"].shape[0] // count
             self.size = self.agents * count
@@ -147,6 +177,10 @@ class VectorEnv:
         except BaseException:
             self.close()
             raise
+
+    @classmethod
+    def evaluation(cls, workers):
+        return cls(workers, workers, 0, None)
 
     def receive(self):
         rows = []
@@ -156,6 +190,13 @@ class VectorEnv:
                 raise batch
             rows.extend(batch)
         return rows
+
+    def snapshots(self):
+        if self.slots:
+            return [s.snapshot() for s in self.slots]
+        for pipe in self.pipes:
+            pipe.send("snapshot")
+        return self.receive()
 
     def step(self, actions):
         actions = actions.reshape(self.count, self.agents, 3)

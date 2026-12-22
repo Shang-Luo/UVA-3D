@@ -190,7 +190,13 @@ def main():
     # and never import the learner, Torch, or an accelerator runtime.
     for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[k] = "1"
-    args = parse_args()
+    import sys
+
+    if "--legacy" not in sys.argv[1:]:
+        from .course.learn import main as run_course
+
+        return run_course()
+    args = parse_args([x for x in sys.argv[1:] if x != "--legacy"])
     from .ppo import train
 
     train(args)

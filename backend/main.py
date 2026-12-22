@@ -77,6 +77,7 @@ def handle(engine, raw, view=False, library=None):
             raise ValueError("请选择有效的 .pt 模型")
         engine = Engine(req.scene)
         engine.pilot = LivePilot(req.scene, network, req.safety)
+        engine.ceiling_collision = engine.pilot.velocity40
     elif req.scene is not None:
         engine = Engine(req.scene)
     if req.commands is not None:

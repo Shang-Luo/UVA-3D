@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from backend.engine import MAX_ACCEL, Command, limited
 from training.adapter import RANGE
+from training.brake import Brake
 from training.env import SPEED, Env
 from training.safety import (
     ACC_XY,
@@ -53,6 +54,7 @@ class Network:
         self.model, data = policy_load(path, "cpu")
         self.metadata = checkpoint_metadata(data)
         self.acceleration = self.model.acceleration
+        self.velocity40 = self.model.velocity40
         self.project = project_acceleration if self.acceleration else project
         if not all(torch.isfinite(p).all() for p in self.model.parameters()):
             raise ValueError("权重中含非有限数")
@@ -93,11 +95,13 @@ class Flight(Env):
         super().__init__(
             max_steps=request.seconds * 10,
             acceleration=getattr(network, "acceleration", False),
+            velocity40=getattr(network, "velocity40", False),
             scene=request.problem.scene()
             if request.problem
             else preview(self.key, self.seed),
         )
         self.hidden = None
+        self.brake = Brake()
         self.frames = []
         self.scans = []
         self._indices = {}
@@ -150,12 +154,22 @@ class Flight(Env):
                 abs(delta[2]) / (STEP * ACC_Z),
             )
             slewed = previous + delta / steps
-        command = _approach(slewed, obs) if self.network else slewed
+        command = (
+            _approach(slewed, obs) if self.network and not self.velocity40 else slewed
+        )
         self.proposal.update(
             slewed=compact(slewed),
             slew=bool(np.linalg.norm(desired - slewed) > 1e-5),
             approach=bool(np.linalg.norm(slewed - command) > 2e-5),
         )
+        if self.safety and self.velocity40:
+            _, reason = self.brake.apply(action * SPEED, obs)
+            return (
+                command,
+                np.zeros_like(command) if reason else command,
+                reason,
+                _clearance(obs.points, obs.peers),
+            )
         if self.safety:
             return protect(command, obs)
         return command, command, "", _clearance(obs.points, obs.peers)

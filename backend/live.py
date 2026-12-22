@@ -5,7 +5,9 @@ import numpy as np
 from backend.engine import Command
 from backend.model import HZ
 from training.adapter import Adapter
-from training.safety import _nominal, enforce
+from training.brake import Brake
+from training.env import SPEED
+from training.safety import _desired, _nominal, enforce
 
 
 class LivePilot:
@@ -14,15 +16,21 @@ class LivePilot:
     def __init__(self, scene, network, safety):
         self.network = network
         self.acceleration = network.acceleration
+        self.velocity40 = getattr(network, "velocity40", False)
         if self.acceleration and (len(scene.drones) != 1 or not scene.waypoints):
             raise ValueError("加速度模型需要单架无人机和至少一个航点")
         self.safety = safety and not self.acceleration
         self.hidden = None
         self.adapters = [
-            Adapter(initial_yaw=d.yaw, acceleration=self.acceleration)
+            Adapter(
+                initial_yaw=d.yaw,
+                acceleration=self.acceleration,
+                velocity40=self.velocity40,
+            )
             for d in scene.drones
         ]
         self.previous = np.zeros((len(self.adapters), 3), dtype=np.float32)
+        self.brakes = [Brake() for _ in self.adapters]
         self.targets = [None] * len(self.adapters)
         self.manual = [True] * len(self.adapters)
 
@@ -42,7 +50,9 @@ class LivePilot:
             # Retain acceleration across transit beacons, clear it for landing.
             # Neither action type resets the actor's recurrent state here.
             switched = self.targets[i] is not None and self.targets[i] != mission.target
-            clear_previous = not mission.manual if self.acceleration else switched
+            clear_previous = (
+                not mission.manual if self.acceleration or self.velocity40 else switched
+            )
             if clear_previous:
                 self.previous[i] = 0
             if drone["beacon"] is not None:
@@ -74,10 +84,20 @@ class LivePilot:
         commands = {}
         for i, mission in enumerate(engine.missions):
             if not mission.manual:
-                self.previous[i] = mission.velocity
+                self.previous[i] = 0 if self.velocity40 else mission.velocity
+                self.brakes[i].active = False
                 continue
             args = actions[i], observations[i], self.previous[i]
-            self.previous[i] = enforce(*args)[1] if self.safety else _nominal(*args)
+            if self.velocity40:
+                target = _desired(actions[i], observations[i])
+                if (
+                    self.safety
+                    and self.brakes[i].apply(actions[i] * SPEED, observations[i])[1]
+                ):
+                    target[:] = 0
+                self.previous[i] = target
+            else:
+                self.previous[i] = enforce(*args)[1] if self.safety else _nominal(*args)
             commands[drones[i]["id"]] = Command(velocity=self.previous[i])
         if engine.need_control:
             engine.control(commands)

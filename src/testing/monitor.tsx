@@ -95,10 +95,11 @@ function remember(key: string, value: unknown) {
   }
 }
 function rateKey(m: Algorithm) {
+  if (m.action_space === "velocity_flu_mps_v1") return "val.rate_limit.velocity40";
   return "val.rate_limit." + (m.kind === "pt" ? "pt" : "py");
 }
 function readRateLimit(m: Algorithm) {
-  return read(rateKey(m), m.kind === "pt");
+  return read(rateKey(m), m.kind === "pt" && m.action_space !== "velocity_flu_mps_v1");
 }
 function effective(model: Algorithm, settings: Settings) {
   return accelerationLimit(model)
