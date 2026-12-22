@@ -25,10 +25,10 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { defaultLayers, type Scene, type View } from "../../src/types";
-import { type LoadedProblem, readProblem, fromScene } from "../../src/problem";
-import { jsonFile, LayerMenu } from "../../src/ui";
-import { accelerationLimit, importCheckpoint } from "../../src/checkpoints";
+import { defaultLayers, type Scene, type View } from "../types";
+import { type LoadedProblem, readProblem, fromScene } from "../problem";
+import { jsonFile, LayerMenu } from "../ui";
+import { accelerationLimit, importCheckpoint } from "../checkpoints";
 import {
   type Algorithm,
   type Batch,
@@ -140,7 +140,10 @@ async function previousBatch(
   signal?: AbortSignal,
 ) {
   if (!/^[0-9a-f]{32}$/.test(id)) throw Error("批次编号无效");
-  const batch = await get<Batch>("/val/api/run/" + id + "/report.json", signal);
+  const batch = await get<Batch>(
+    "/api/testing/run/" + id + "/report.json",
+    signal,
+  );
   if (
     batch.id !== id ||
     batch.algorithm.sha256 !== model.sha256 ||
@@ -332,7 +335,7 @@ export function Validation({
     if (locked) return;
     setRefreshing(true);
     try {
-      const next = await get<Catalog>("/val/api/catalog");
+      const next = await get<Catalog>("/api/testing/catalog");
       setCatalog(next);
       const pick =
         next.algorithms.find((a) => a.id === model.id) ??
@@ -574,7 +577,7 @@ export function Validation({
     async function load() {
       if (row) {
         const trace = await get<Flight>(
-          "/val/api/run/" + row.run + "/" + row.index + ".json",
+          "/api/testing/run/" + row.run + "/" + row.index + ".json",
           ctrl.signal,
         );
         if (ctrl.signal.aborted) return;
@@ -596,7 +599,7 @@ export function Validation({
         setScene(custom.scene);
       } else {
         const preset = await get<Scene>(
-          "/val/api/preview/" + group.id + "?seed=" + activeSeed,
+          "/api/testing/preview/" + group.id + "?seed=" + activeSeed,
           ctrl.signal,
         );
         if (!ctrl.signal.aborted) setScene(preset);
@@ -932,7 +935,9 @@ export function Validation({
                 <a
                   title="下载本局回放 JSON"
                   aria-label="下载本局回放"
-                  href={"/val/api/run/" + row.run + "/" + row.index + ".json"}
+                  href={
+                    "/api/testing/run/" + row.run + "/" + row.index + ".json"
+                  }
                   download={group.id + "-" + row.seed + ".json"}
                 >
                   <Download />
@@ -1246,8 +1251,8 @@ export function Validation({
               权重发送到当前服务，仅在内存中保留至服务重启。请只导入可信文件。
             </p>
             <p>
-              如需长期保留模型或使用本机 Python 依赖，请把文件放入
-              val/algorithms 后刷新算法列表。
+              如需长期保留模型或使用本机 Python 依赖，请把文件放入 algorithms
+              后刷新算法列表。
             </p>
             <div className="pop-actions">
               <button className="primary" onClick={() => setPopup(null)}>

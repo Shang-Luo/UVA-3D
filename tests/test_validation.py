@@ -7,17 +7,18 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import numpy as np
 from fastapi.testclient import TestClient
 
+from backend.catalog import Request, plan, preview
+from backend.flight import Flight
 from backend.main import app, create_app
-from val.__main__ import main
-from val.catalog import Request, plan, preview
-from val.example import step
-from val.flight import Flight
-from val.problems import CASES, builtin
-from val.reports import BACKUP, store
+from backend.problems import CASES, builtin
+from backend.reports import BACKUP, store
+from examples.example import step
+from main import main
 
 
 class ValidationTests(unittest.TestCase):
@@ -32,7 +33,7 @@ class ValidationTests(unittest.TestCase):
         self.addCleanup(self.client.close)
 
     def algorithms_list(self):
-        return self.client.get("/val/api/catalog").json()["algorithms"]
+        return self.client.get("/api/testing/catalog").json()["algorithms"]
 
     def run_job(self, **options):
         job = {
@@ -43,7 +44,7 @@ class ValidationTests(unittest.TestCase):
             **options,
         }
         events = []
-        with self.client.websocket_connect("/val/ws") as ws:
+        with self.client.websocket_connect("/ws/testing") as ws:
             ws.send_json(job)
             while True:
                 msg = ws.receive_json()
@@ -70,7 +71,10 @@ class ValidationTests(unittest.TestCase):
                 raise exc
             return replace(src, dest)
 
-        with patch.object(Path, "replace", busy), patch("val.reports.sleep") as sleep:
+        with (
+            patch.object(Path, "replace", busy),
+            patch("backend.reports.sleep") as sleep,
+        ):
             store(path, {"new": True})
         self.assertEqual(sleep.call_count, 3)
         self.assertEqual(old_tmp.read_text(), "prior run")
@@ -96,14 +100,14 @@ class ValidationTests(unittest.TestCase):
                 raise PermissionError("locked by reader")
             return replace(src, dest)
 
-        with patch.object(Path, "replace", blocked), patch("val.reports.sleep"):
+        with patch.object(Path, "replace", blocked), patch("backend.reports.sleep"):
             events = self.run_job(count=4, parallel=2)
         self.assertEqual(events[-1]["type"], "complete", events[-1])
         self.assertIn(BACKUP, events[-1]["warning"])
         run = events[0]["id"]
         folder = self.runs / run
         self.assertEqual(json.loads((folder / "report.json").read_text())["rows"], [])
-        api = f"/val/api/run/{run}/report.json"
+        api = f"/api/testing/run/{run}/report.json"
         report = self.client.get(api).json()
         self.assertEqual(report, json.loads((folder / BACKUP).read_text()))
         self.assertEqual([r["index"] for r in report["rows"]], [0, 1, 2, 3])
@@ -173,22 +177,22 @@ class ValidationTests(unittest.TestCase):
         ):
             with (
                 self.subTest(args=args),
-                patch("sys.argv", ["val", *args]),
+                patch("sys.argv", ["main.py", *args]),
                 patch("sys.stderr", new_callable=io.StringIO) as stderr,
-                patch("val.__main__.uvicorn.run") as run,
+                patch("main.uvicorn.run") as run,
             ):
                 with self.assertRaises(SystemExit) as error:
                     main()
                 self.assertEqual(error.exception.code, 2)
-                self.assertIn("-m val", stderr.getvalue())
+                self.assertIn("main.py", stderr.getvalue())
                 run.assert_not_called()
 
     def test_cli_passes_operator_values_to_the_root_application(self):
         for host, port in (("localhost", 4321), ("127.0.0.1", 1), ("::1", 65535)):
             with (
                 self.subTest(host=host, port=port),
-                patch("sys.argv", ["val", "--host", host, "--port", str(port)]),
-                patch("val.__main__.uvicorn.run") as run,
+                patch("sys.argv", ["main.py", "--host", host, "--port", str(port)]),
+                patch("main.uvicorn.run") as run,
             ):
                 main()
                 run.assert_called_once()
@@ -200,7 +204,7 @@ class ValidationTests(unittest.TestCase):
         script = self.algorithms / "custom.py"
         script.write_text("def step(state): return {}\n")
         args = [
-            "val",
+            "main.py",
             str(script),
             "--runs",
             str(self.runs),
@@ -211,7 +215,7 @@ class ValidationTests(unittest.TestCase):
         ]
         with (
             patch("sys.argv", args),
-            patch("val.__main__.uvicorn.run") as run,
+            patch("main.uvicorn.run") as run,
         ):
             main()
         self.assertEqual(run.call_args.kwargs["host"], "localhost")
@@ -219,39 +223,74 @@ class ValidationTests(unittest.TestCase):
         with TestClient(run.call_args.args[0]) as client:
             self.assertTrue(client.get("/").is_success)
             self.assertTrue(client.get("/api/demo/slalom").is_success)
-            models = client.get("/val/api/catalog").json()["algorithms"]
+            models = client.get("/api/testing/catalog").json()["algorithms"]
             self.assertEqual(models[0]["name"], "custom.py")
             self.assertFalse(self.runs.exists())
 
-    def test_bookmarks_use_the_root_ui_and_shared_model_library(self):
+    def test_test_mode_is_part_of_the_root_ui_and_shared_model_library(self):
         with TestClient(app) as client:
             root = client.get("/")
             self.assertEqual(root.status_code, 200)
-            for path in ("/val", "/val/", "/val/?from=sim"):
-                response = client.get(path)
-                self.assertEqual(response.history[0].headers["location"], "/#test")
-                self.assertEqual(response.content, root.content)
-            self.assertEqual(client.get("/val/index.html").status_code, 404)
-            models = client.get("/val/api/catalog").json()["algorithms"]
+            for path in ("/val", "/val/", "/val/index.html", "/val/api/catalog"):
+                self.assertEqual(
+                    client.get(path, follow_redirects=False).status_code, 404
+                )
+            paths = {getattr(route, "path", None) for route in app.routes}
+            self.assertIn("/ws/testing", paths)
+            self.assertNotIn("/val/ws", paths)
+            example = client.get("/api/example?name=example")
+            self.assertEqual(example.status_code, 200)
+            self.assertIn("def step(state)", example.text)
+            models = client.get("/api/testing/catalog").json()["algorithms"]
             self.assertEqual(
                 [m for m in models if m["kind"] == "pt"],
                 client.get("/api/checkpoints").json(),
             )
             self.assertTrue(any(m["id"] == "example" for m in models))
 
+    def test_download_ships_main_app_and_excludes_private_data(self):
+        response = self.client.get("/api/download")
+        self.assertEqual(response.status_code, 200)
+        with ZipFile(io.BytesIO(response.content)) as archive:
+            names = {n.removeprefix("AeroSwarm/") for n in archive.namelist()}
+            self.assertTrue(
+                {
+                    "main.py",
+                    "backend/testing.py",
+                    "backend/algorithm_worker.py",
+                    "backend/reports.py",
+                    "backend/checkpoints.py",
+                    "src/testing/monitor.tsx",
+                    "src/test-mode.tsx",
+                    "examples/example.py",
+                    "tests/test_validation.py",
+                    "docs/testing.md",
+                    "dist/index.html",
+                    "algorithms/.gitkeep",
+                }.issubset(names)
+            )
+            self.assertFalse(any(n.startswith(("val/", "runs/")) for n in names))
+            self.assertEqual(
+                {n for n in names if n.startswith("algorithms/")},
+                {"algorithms/.gitkeep"},
+            )
+            self.assertFalse(any(n.endswith((".pt", ".pth", ".npz")) for n in names))
+
     def test_preview_does_not_start_simulation_or_load_scripts(self):
         marker = self.root / "launched"
         (self.algorithms / "idle.py").write_text(f"open({str(marker)!r},'w').close()\n")
         with patch(
-            "val.parallel.Flight", side_effect=AssertionError("implicit validation")
+            "backend.parallel.Flight", side_effect=AssertionError("implicit validation")
         ):
-            self.assertTrue(self.client.get("/val/").is_success)
+            self.assertTrue(self.client.get("/").is_success)
             self.assertEqual(self.algorithms_list()[0]["name"], "idle.py")
-            self.assertTrue(self.client.get("/val/api/preview/bamboo").is_success)
+            self.assertTrue(self.client.get("/api/testing/preview/bamboo").is_success)
         self.assertFalse(self.runs.exists())
         self.assertFalse(marker.exists())
-        self.assertEqual(self.client.get("/val/algorithms/idle.py").status_code, 404)
-        self.assertEqual(self.client.get("/val/api/run/bad/0.json").status_code, 404)
+        self.assertEqual(self.client.get("/algorithms/idle.py").status_code, 404)
+        self.assertEqual(
+            self.client.get("/api/testing/run/bad/0.json").status_code, 404
+        )
         self.assertEqual(self.run_job(algorithm="../idle.py")[-1]["type"], "error")
 
     def test_full_plan_and_independent_validation(self):
@@ -260,7 +299,7 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(len(jobs), 200)
         self.assertEqual(jobs[0], ("straight", 9000000))
         self.assertEqual(jobs[-1], ("mission", 9000019))
-        catalog = self.client.get("/val/api/catalog").json()
+        catalog = self.client.get("/api/testing/catalog").json()
         self.assertEqual([x["id"] for x in catalog["cases"]], list(CASES))
         self.assertEqual(set(catalog), {"cases", "algorithms"})
         for obsolete in (
@@ -278,7 +317,7 @@ class ValidationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 plan(req.model_copy(update={"scope": obsolete}))
             self.assertEqual(
-                self.client.get("/val/api/preview/" + obsolete).status_code, 404
+                self.client.get("/api/testing/preview/" + obsolete).status_code, 404
             )
 
     def test_each_episode_gets_a_fresh_python_process_and_exact_observation(self):
@@ -307,7 +346,7 @@ def step(state):
         self.assertEqual([r["seed"] for r in rows], [9000000, 9000001])
         for i, row in enumerate(rows):
             run = row["run"]
-            resp = self.client.get(f"/val/api/run/{run}/{i}.json")
+            resp = self.client.get(f"/api/testing/run/{run}/{i}.json")
             data = resp.json()
             self.assertEqual(data["stats"]["seed"], row["seed"])
             self.assertEqual(data["frames"][1]["executed"], [0.1, 0, 0])
@@ -318,7 +357,8 @@ def step(state):
             self.assertEqual(data["algorithm"], algorithm)
             self.assertFalse(data["safety"])
             self.assertEqual(
-                self.client.get(f"/val/api/run/{run}/report.json").json()["rows"], rows
+                self.client.get(f"/api/testing/run/{run}/report.json").json()["rows"],
+                rows,
             )
         self.assertNotIn(str(file), resp.text)
 
@@ -330,7 +370,7 @@ def step(state):
             "count": 1,
             "seconds": 1,
         }
-        with self.client.websocket_connect("/val/ws") as ws:
+        with self.client.websocket_connect("/ws/testing") as ws:
             ws.send_json(job)
             started = ws.receive_json()
             self.assertEqual(started["type"], "started")
@@ -345,7 +385,7 @@ def step(state):
                 json.loads((folder / "report.json").read_text())["rows"], []
             )
             self.assertFalse(list(folder.glob("[0-9]*.json")))
-        with self.client.websocket_connect("/val/ws") as ws:
+        with self.client.websocket_connect("/ws/testing") as ws:
             ws.send_json(job)
             count = 0
             while True:
@@ -377,7 +417,7 @@ def step(state):
         started = set()
         steps = [0, 0]
         progress = []
-        with self.client.websocket_connect("/val/ws") as ws:
+        with self.client.websocket_connect("/ws/testing") as ws:
             ws.send_json(job)
             while True:
                 msg = ws.receive_json()
@@ -435,7 +475,7 @@ def step(state):
         self.assertEqual(
             self.run_job(scope="straight", count=1, parallel=8)[0]["parallel"], 1
         )
-        with self.client.websocket_connect("/val/ws") as ws:
+        with self.client.websocket_connect("/ws/testing") as ws:
             ws.send_json(
                 {
                     "scope": "straight",
@@ -551,7 +591,7 @@ def step(state):
 
     def test_problem_import_validation_matches_preview(self):
         data = builtin("gate_offset", 104).model_dump(mode="json")
-        res = self.client.post("/val/api/problem", json=data)
+        res = self.client.post("/api/testing/problem", json=data)
         self.assertEqual(res.status_code, 200)
         self.assertFalse(self.runs.exists())
         file = res.json()
@@ -559,7 +599,7 @@ def step(state):
         self.assertEqual(events[-1]["type"], "complete", events[-1])
         self.assertEqual(events[0]["total"], 1)
         row = next(e["row"] for e in events if e["type"] == "result")
-        trace = self.client.get(f"/val/api/run/{row['run']}/0.json").json()
+        trace = self.client.get(f"/api/testing/run/{row['run']}/0.json").json()
         self.assertEqual(trace["scene"], file["scene"])
         self.assertEqual(row["case"], file["id"])
         self.assertEqual(self.run_job(scope=file["id"])[-1]["type"], "error")

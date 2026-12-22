@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { BrainCircuit, GripHorizontal, Radio, X } from "lucide-react";
-import { accelerationLimit } from "../../src/checkpoints";
+import { accelerationLimit } from "../checkpoints";
 import { decodePoints } from "./cloud";
 import {
   type Activation,

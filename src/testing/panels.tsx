@@ -34,7 +34,7 @@ import {
   Waypoints,
   X,
 } from "lucide-react";
-import type { Scene } from "../../src/types";
+import type { Scene } from "../types";
 import {
   type Algorithm,
   type Batch,
@@ -53,7 +53,7 @@ import {
   CheckpointButton,
   modelInfo,
   modelOption,
-} from "../../src/checkpoints";
+} from "../checkpoints";
 
 export const icons: Record<string, typeof Box> = {
   straight: ArrowRight,
@@ -510,7 +510,7 @@ export function LeftPanel({
               openFile={openFile}
             />
             <a
-              href="/val/api/example"
+              href="/api/example?name=example"
               download="example.py"
               title="下载示例算法"
             >

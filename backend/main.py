@@ -1,7 +1,6 @@
 """FastAPI transport. A WebSocket owns one independent simulation."""
 
 import json
-from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -10,15 +9,14 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 
-from val.catalog import HERE as VAL_DIR
-from val.server import register as register_validation
-
+from . import ALGORITHMS, ROOT, RUNS
+from .checkpoints import install as install_checkpoints
 from .engine import CONTROL_TICKS, Command, Engine
 from .model import Identity, Model, Scene, Terrain, demo
 from .package import bundle
 from .route_check import RouteRequest, check_route
+from .testing import register as register_testing
 
-ROOT = Path(__file__).resolve().parents[1]
 router = APIRouter()
 
 
@@ -38,7 +36,7 @@ def validate_route(request: RouteRequest):
 
 
 @router.get("/api/example")
-def example(name: Literal["patrol", "waypoint"] = "patrol"):
+def example(name: Literal["patrol", "waypoint", "example"] = "patrol"):
     filename = f"{name}.py"
     return FileResponse(ROOT / "examples" / filename, filename=filename)
 
@@ -72,7 +70,7 @@ def handle(engine, raw, view=False, library=None):
             or req.scene.algorithm != "custom"
         ):
             raise ValueError("请在仿真页面重新应用模型")
-        from val.live import LivePilot
+        from .live import LivePilot
 
         _, _, network = library.resolve(req.checkpoint)
         if network is None:
@@ -154,11 +152,12 @@ def worker(request: HttpRequest):
     )
 
 
-def create_app(folder=VAL_DIR / "algorithms", runs=VAL_DIR / "runs"):
+def create_app(folder=ALGORITHMS, runs=RUNS):
     """One app, model library and frontend for simulation and validation."""
     app = FastAPI(title="AeroSwarm")
     app.include_router(router)
-    register_validation(app, folder, runs)
+    app.state.models = install_checkpoints(app, folder)
+    register_testing(app, app.state.models, runs)
     if (ROOT / "dist").exists():
         app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="client")
     return app

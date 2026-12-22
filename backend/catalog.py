@@ -2,7 +2,6 @@
 
 from functools import lru_cache
 from hashlib import sha256
-from pathlib import Path
 
 from pydantic import Field
 
@@ -10,9 +9,10 @@ from backend.engine import MAX_ACCEL
 from backend.model import Model
 from training.adapter import ActionSpaceError, uses_acceleration
 
+from . import ROOT
 from .problems import CASES, Problem, builtin
 
-HERE = Path(__file__).resolve().parent
+EXAMPLE = ROOT / "examples" / "example.py"
 MODEL_INSTALL_HINT = (
     "模型需要 PyTorch 2.6 或更高版本。请在启动服务的 Python 环境中，"
     "从项目根目录运行 python -m pip install -r requirements.txt，然后重启服务。"
@@ -97,12 +97,12 @@ def controllers(folder):
             and p.is_file()
             and not p.is_symlink()
         )
-    paths.append(HERE / "example.py")
+    paths.append(EXAMPLE)
     items = {}
     for path in paths:
         st = path.stat()
         meta = identify(path, st.st_mtime_ns, st.st_size).copy()
-        if path == HERE / "example.py":
+        if path == EXAMPLE:
             meta.update(example=True, id="example")
         items[meta["id"]] = (meta, path)
     return items

@@ -10,8 +10,8 @@ from pydantic import ValidationError
 
 from backend.geometry import REACH, World
 from backend.main import app
+from backend.problems import CASES, Problem, builtin
 from backend.route_check import HALF_HEIGHT
-from val.problems import CASES, Problem, builtin
 
 
 def checkpoints(problem):
@@ -209,7 +209,7 @@ class ProblemTests(unittest.TestCase):
                     self.assertGreater(boxes[0].h * 3, h)
 
     def test_protocol_round_trip_and_no_controller_data(self):
-        path = Path(__file__).resolve().parents[2] / "examples/gate.aeromap.json"
+        path = Path(__file__).resolve().parents[1] / "examples/gate.aeromap.json"
         sample = Problem.model_validate_json(path.read_bytes())
         self.assertEqual(
             sample.scene().model_dump(exclude={"problem"}),
@@ -238,7 +238,9 @@ class ProblemTests(unittest.TestCase):
             ]:
                 with self.subTest(fields=patch.keys()):
                     self.assertEqual(
-                        client.post("/val/api/problem", json=file | patch).status_code,
+                        client.post(
+                            "/api/testing/problem", json=file | patch
+                        ).status_code,
                         422,
                     )
         with self.assertRaises(ValidationError):

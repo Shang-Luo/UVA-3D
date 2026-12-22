@@ -14,7 +14,7 @@ export async function browserAlgorithm(file: File) {
   if (!code.trim()) throw Error("文件为空");
   if (!crypto.subtle)
     throw Error(
-      "网页导入需要 localhost 或 HTTPS。也可以把文件放到 val/algorithms。",
+      "网页导入需要 localhost 或 HTTPS。也可以把文件放到 algorithms。",
     );
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const sha256 = Array.from(new Uint8Array(digest), (b) =>
@@ -49,7 +49,7 @@ export function run(
   const ws = new WebSocket(
     (location.protocol === "https:" ? "wss://" : "ws://") +
       location.host +
-      "/val/ws",
+      "/ws/testing",
   );
   // Allocate a fresh interpreter for every trial, including when a slot is
   // reused. The server only sees slot-tagged commands, never the source.

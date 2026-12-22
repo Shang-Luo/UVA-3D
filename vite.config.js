@@ -14,9 +14,6 @@ export default defineConfig({
     proxy: {
       "/algorithm.js": "http://127.0.0.1:3000",
       "/api": "http://127.0.0.1:3000",
-      // /val/ui contains a React module served by Vite, not a Python endpoint.
-      "/val/api": "http://127.0.0.1:3000",
-      "/val/ws": { target: "ws://127.0.0.1:3000", ws: true },
       "/ws": { target: "ws://127.0.0.1:3000", ws: true },
     },
   },

@@ -12,3 +12,11 @@ dist/
 !/dist/assets/*.js
 !/dist/assets/*.css
 *.zip
+# Operator files and prior installations can contain private code and weights.
+/algorithms/*
+!/algorithms/.gitkeep
+/runs/
+/val/
+*.pt
+*.pth
+*.npz

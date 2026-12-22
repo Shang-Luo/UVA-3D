@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { launchHits, PointMap } from "../src/pointmap.ts";
-import { RecordedCloud } from "../val/ui/cloud.ts";
+import { RecordedCloud } from "../src/testing/cloud.ts";
 import { waypoint } from "../src/types.ts";
 
 test("the Three.js overlay and PLY agree on launch-relative ENU", () => {

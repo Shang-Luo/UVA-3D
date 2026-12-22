@@ -7,14 +7,13 @@ from pathlib import Path
 
 import uvicorn
 
+from backend import ALGORITHMS, RUNS
 from backend.main import app, create_app
-
-from .catalog import HERE
 
 
 def main():
     parser = argparse.ArgumentParser(
-        prog=f"{Path(sys.executable).name} -m val",
+        prog=f"{Path(sys.executable).name} main.py",
         description="AeroSwarm 仿真与测试",
         allow_abbrev=False,
     )
@@ -28,10 +27,12 @@ def main():
         "algorithm",
         type=Path,
         nargs="?",
-        default=HERE / "algorithms",
-        help="本机可信 .py / .pt 文件或目录",
+        default=ALGORITHMS,
+        help="本机可信 .py / .pt 文件或目录，默认读取项目根目录下的 algorithms",
     )
-    parser.add_argument("--runs", type=Path, default=HERE / "runs")
+    parser.add_argument(
+        "--runs", type=Path, default=RUNS, help="回放目录，默认使用项目根目录下的 runs"
+    )
     args = parser.parse_args()
     # An empty host can bind all interfaces. Port zero asks the OS to choose.
     if not args.host or any(
@@ -47,13 +48,13 @@ def main():
         except ValueError:
             parser.error("--host 请单独填写主机名或 IP 地址，端口请用 --port 指定")
         display_host = f"[{args.host}]"
-    if not (
+    if args.algorithm != ALGORITHMS and not (
         args.algorithm.is_dir()
         or (args.algorithm.is_file() and args.algorithm.suffix in {".py", ".pt"})
     ):
         parser.error("请指定存在的 .py、.pt 文件或目录")
     target = app
-    if args.algorithm != HERE / "algorithms" or args.runs != HERE / "runs":
+    if args.algorithm != ALGORITHMS or args.runs != RUNS:
         target = create_app(args.algorithm, args.runs)
     print(
         f"AeroSwarm http://{display_host}:{args.port}/  ·  顶部「测试模式」", flush=True

@@ -4,9 +4,13 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-ROOT = Path(__file__).resolve().parents[1]
+from . import ROOT
+
 PATTERNS = (
+    "main.py",
+    "algorithms/.gitkeep",
     "README.md",
+    "docs/testing.md",
     "docs/algorithm-api.md",
     "docs/problem-v1.md",
     "examples/gate.aeromap.json",
@@ -34,6 +38,9 @@ PATTERNS = (
     "src/*.ts",
     "src/*.tsx",
     "src/*.css",
+    "src/testing/*.ts",
+    "src/testing/*.tsx",
+    "src/testing/*.css",
     "tests/*.py",
     "tests/*.mjs",
     "backend/*.py",
@@ -47,27 +54,6 @@ PATTERNS = (
     "training/model.py",
     "training/runtime.py",
     "training/safety.py",
-    "val/__init__.py",
-    "val/__main__.py",
-    "val/catalog.py",
-    "val/problems.py",
-    "val/example.py",
-    "val/flight.py",
-    "val/live.py",
-    "val/parallel.py",
-    "val/reports.py",
-    "val/server.py",
-    "val/weights.py",
-    "val/worker.py",
-    "val/.gitignore",
-    "val/README.md",
-    "val/algorithms/.gitkeep",
-    "val/ui/*.ts",
-    "val/ui/*.tsx",
-    "val/ui/*.css",
-    "val/tests/test_checkpoints.py",
-    "val/tests/test_validation.py",
-    "val/tests/test_problems.py",
     "public/mark.svg",
     "public/download.html",
     "dist/download.html",

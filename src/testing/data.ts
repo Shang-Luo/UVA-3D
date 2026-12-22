@@ -1,7 +1,7 @@
-import type { Problem, LoadedProblem } from "../../src/problem";
-import type { Algorithm } from "../../src/checkpoints";
-export type { Algorithm } from "../../src/checkpoints";
-import type { Scene, V } from "../../src/types";
+import type { Problem, LoadedProblem } from "../problem";
+import type { Algorithm } from "../checkpoints";
+export type { Algorithm } from "../checkpoints";
+import type { Scene, V } from "../types";
 
 export interface RecordRow {
   seed: number;

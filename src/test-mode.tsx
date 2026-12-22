@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Simulation } from "./client";
-import { get, type Catalog } from "../val/ui/data";
-import { browserAlgorithm } from "../val/ui/runner";
+import { get, type Catalog } from "./testing/data";
+import { browserAlgorithm } from "./testing/runner";
 
 // Capture the applied controller once. A reconnect or a simulator telemetry
 // update must not replace the algorithm while a test is in progress.
@@ -12,8 +12,8 @@ async function loadMode(client: Simulation, signal: AbortSignal) {
   const file = custom && !checkpoint ? client.file : undefined;
   const safety = checkpoint ? client.safety : undefined;
   const [{ Validation }, initial, entry] = await Promise.all([
-    import("../val/ui/monitor"),
-    get<Catalog>("/val/api/catalog", signal),
+    import("./testing/monitor"),
+    get<Catalog>("/api/testing/catalog", signal),
     file ? browserAlgorithm(new File([file.code], file.name)) : undefined,
   ]);
   // Do not silently select another algorithm if the server has restarted.

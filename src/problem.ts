@@ -36,7 +36,7 @@ export function fromScene(
 // The preview, editor and WebSocket use the same server-side schema and
 // clearance checks. No algorithm, runtime state or sensor overrides in a file.
 export async function checkProblem(value: unknown): Promise<LoadedProblem> {
-  const res = await fetch("/val/api/problem", {
+  const res = await fetch("/api/testing/problem", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(value),

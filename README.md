@@ -2,7 +2,7 @@
 
 ## 仿真与测试共用一个入口
 
-[下载 main 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/main.zip) · [运行说明、接口与示例](val/README.md)
+[下载 main 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/main.zip) · [运行说明、接口与示例](docs/testing.md)
 
 推荐使用 Python 3.11 或 3.12。仿真、训练和验证共用根目录的 `requirements.txt`，其中已包含 PyTorch 和 tqdm。解压后进入项目根目录执行以下命令。
 
@@ -10,27 +10,31 @@
 
 ```bash
 python -m pip install -r requirements.txt
-python -m val --host 127.0.0.1 --port 3000
+python main.py --host 127.0.0.1 --port 3000
 ```
 
-按上述示例启动后，打开 **[http://127.0.0.1:3000/](http://127.0.0.1:3000/)**。只需启动一次服务，仿真与测试都在同一个标签页中运行。
+按上述示例启动后，打开 **[http://127.0.0.1:3000/](http://127.0.0.1:3000/)**。从顶部「测试模式」进入验证，点「返回仿真」回到原场景。两种模式共用一个进程入口和同一个网页。
 
 - **实时仿真** 打开「算法管理」，点击「导入 .pt」或将模型拖入弹窗。确认模型类型，点击「应用并重置仿真」后再播放。
-- **模型兼容性** 仿真与测试自动识别原有 34 维速度模型和 `train_without_Collision-intervention` 的 40 维加速度模型。加速度模型仅用于单机有航点场景，直接控制净加速度，合成上限 5.5 m/s²，程序干预和速度变化率限制固定关闭。详见[检查点格式与控制方式](val/README.md#检查点格式与控制方式)。
+- **模型兼容性** 仿真与测试自动识别原有 34 维速度模型和 `train_without_Collision-intervention` 的 40 维加速度模型。加速度模型仅用于单机有航点场景，直接控制净加速度，合成上限 5.5 m/s²，程序干预和速度变化率限制固定关闭。详见[检查点格式与控制方式](docs/testing.md#检查点格式与控制方式)。
 - **点云视图** 位于仿真视窗左上方，支持内置信标、`.pt` 和 `.py`。开启所选无人机的 3D 激光雷达，选择「单帧」查看最近一次扫描，或选择「累计」查看飞行中积累的回波。左栏「PLY」可导出当前点集。进入点云时镜头跟随无人机，切回场景会恢复之前的视角。暂停和碰撞后仍可查看。
 - **测试模式** 在顶部「算法管理」右侧。进入后主仿真暂停，自动带入已应用的 `.pt` 模型和干预设置，或带入浏览器中的 `.py` 脚本。也可以在「环境设置」中导入文件。点击「返回仿真」回到原场景，仿真保持暂停。
 - **显示图层** 仿真和测试视窗右上角都有图层按钮。「虚拟墙」控制题目外围的围墙，「视图墙」控制场内的长方体墙与门框。隐藏墙体只改变画面，碰撞和传感器仍然生效。
 - **题目导入与导出** 在「测试模式 → 进入测试」选择「导入题目」，载入[窄门示例](examples/gate.aeromap.json)后点击验证。选中任意测试点可将初始布局导出为独立题目。也可在「仿真设置 → 单机题目」导入编辑或给地图命名后导出。详见[单机题目协议 v1](docs/problem-v1.md)。
 - **内置题目** 十道题全部为单机，默认每题 20 局，共 200 局。导入题目单独验证一局。每张内置地图都有限高和四周实体围墙，程序干预关闭时同样生效。
 - **验证与回放** 在「环境设置」选择算法、程序干预和变化率限制，点击「进入测试」。可以选 1–8 路并行和每局 1–300 仿真秒。点击「全部验证」或环境名右侧的「验证」才会启动。左右栏可独立折叠。
-- **继续验证** 保留原来的 `val/runs` 目录，选择相同模型和测试设置，在进度条旁点击「继续验证」即可补跑缺失的测试点。也可拖入原批次的 `report.json` [恢复进度](val/README.md#继续中断的验证)。
-- **测试点** 点击环境名展开，或打开「详情」查看大方块。点击未运行的方块可预览对应地图，点击已完成的方块可回放。绿色 AC 表示通过，红色 WA 表示碰撞，黑色 TLE 表示超时。详见[场景差异](val/README.md#不同测试点的区别)。
-- **模型概览** 使用兼容的 `.pt` 时，点击视窗右上方的脑形图标，可查看所选测试点的点云、神经网络激活和三轴输出。拖动标题栏移动，双击复位。详见[模型概览使用说明](val/README.md#模型概览)。
+- **继续验证** 保留根目录的 `runs/` 回放文件，选择相同模型和测试设置，在进度条旁点击「继续验证」即可补跑缺失的测试点。也可拖入原批次的 `report.json` [恢复进度](docs/testing.md#继续中断的验证)。
+- **测试点** 点击环境名展开，或打开「详情」查看大方块。点击未运行的方块可预览对应地图，点击已完成的方块可回放。绿色 AC 表示通过，红色 WA 表示碰撞，黑色 TLE 表示超时。详见[场景差异](docs/testing.md#不同测试点的区别)。
+- **模型概览** 使用兼容的 `.pt` 时，点击视窗右上方的脑形图标，可查看所选测试点的点云、神经网络激活和三轴输出。拖动标题栏移动，双击复位。详见[模型概览使用说明](docs/testing.md#模型概览)。
 - 两个模式共享模型列表。在「环境设置」中点击刷新按钮可更新列表。网页导入仅在本次服务运行期间有效，请只导入可信文件。
+
+### 从旧版升级
+
+程序默认从根目录的 `algorithms/` 读取可信脚本和模型，将验证结果保存到 `runs/`。如果旧版有本地数据，请先保留原件。可将 `val/algorithms/` 中的自有文件和 `val/runs/` 下的完整批次目录分别复制到新位置，避免覆盖同名文件。也可在启动命令末尾加 `--runs "D:\AeroSwarm\UVA-3D\val\runs"` 直接使用旧回放目录。详见[继续中断的验证](docs/testing.md#继续中断的验证)。
 
 升级时用 Ctrl+C 停止旧进程，在项目根目录用原来的虚拟环境执行上面两条命令，然后用 Ctrl+F5 刷新首页并重新导入模型。前端已编译，无需安装 Node.js。
 
-需要从命令行传入脚本时，用 `python -m val --host 127.0.0.1 --port 3000 val/example.py` 代替上面的启动命令，把示例路径换成自己的 `step(state)` 脚本即可。也可直接在网页导入 `.py`，或将可信脚本放入 `val/algorithms/`。
+需要从命令行传入脚本时，用 `python main.py --host 127.0.0.1 --port 3000 examples/example.py` 代替上面的启动命令，把示例路径换成自己的 `step(state)` 脚本即可。也可直接在网页导入 `.py`，或将可信脚本放入 `algorithms/`。
 
 ## 仿真平台
 
@@ -49,7 +53,7 @@ python -m val --host 127.0.0.1 --port 3000
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m val --host 127.0.0.1 --port 3000
+.\.venv\Scripts\python.exe main.py --host 127.0.0.1 --port 3000
 ```
 
 **macOS / Linux**
@@ -57,7 +61,7 @@ py -3.12 -m venv .venv
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m val --host 127.0.0.1 --port 3000
+.venv/bin/python main.py --host 127.0.0.1 --port 3000
 ```
 
 打开 <http://127.0.0.1:3000/>，从顶部的「测试模式」进入验证。如果修改了监听地址或端口，请使用对应的网址。首次安装依赖需要网络，之后应用和 Python WebAssembly 资源均由本地服务提供。不要直接双击 HTML 文件。服务未设置多用户访问控制，建议保持本机监听。
@@ -90,7 +94,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=%h/AeroSwarm
-ExecStart=%h/AeroSwarm/.venv/bin/python -m val --host 127.0.0.1 --port 3000
+ExecStart=%h/AeroSwarm/.venv/bin/python main.py --host 127.0.0.1 --port 3000
 Restart=on-failure
 RestartSec=3
 
@@ -106,13 +110,13 @@ systemctl --user enable --now aeroswarm.service
 systemctl --user status aeroswarm.service
 ```
 
-用户服务的生命周期由服务器登录策略决定。若需要开机启动并在注销后继续运行，可由管理员为该账号开启 linger。多人部署时请使用带身份验证的 HTTPS 反向代理，保留站点根路径，转发 `/ws`、`/ws/view` 和 `/val/ws` 的 WebSocket 升级，并保留原始 Host 与协议，供 Python Worker 加载本地运行时。下载接口会提供项目源码，请限制访问范围。
+用户服务的生命周期由服务器登录策略决定。若需要开机启动并在注销后继续运行，可由管理员为该账号开启 linger。多人部署时请使用带身份验证的 HTTPS 反向代理，保留站点根路径，转发 `/ws`、`/ws/view` 和 `/ws/testing` 的 WebSocket 升级，并保留原始 Host 与协议，供 Python Worker 加载本地运行时。下载接口会提供项目源码，请限制访问范围。
 
 ## 启动检查与排错
 
 - 缺少 `--host` 或 `--port` 时，启动命令会输出用法并退出。主机名中不要包含 `http://`、端口或路径。指定的端口被占用时，请显式选择其他空闲端口。
 - 在浏览器访问 <http://127.0.0.1:3000/api/demo/slalom> 应能看到 JSON。打开首页右上角应显示「已连接」，播放后仿真时钟和底栏步频应发生变化。
-- 仅首次安装或更新依赖时运行 pip。以后进入项目目录并激活虚拟环境，直接运行 `python -m val --host 127.0.0.1 --port 3000` 即可。手动启动时关闭终端会停止服务，按 Ctrl+C 可主动退出。
+- 仅首次安装或更新依赖时运行 pip。以后进入项目目录并激活虚拟环境，直接运行 `python main.py --host 127.0.0.1 --port 3000` 即可。手动启动时关闭终端会停止服务，按 Ctrl+C 可主动退出。
 - 若找不到 backend 模块，请确认当前目录里有 backend、dist 和 requirements.txt。若 API 可以访问但首页返回 404，确认 dist/index.html 已存在，再重启后端。
 - 若首页提示无法启动 WebGL 2，请打开浏览器硬件加速。页面能打开但一直未连接时，检查代理是否允许 WebSocket。浏览器与服务器时钟无需同步。
 
@@ -408,10 +412,9 @@ npm ci
 npm run build
 npm test
 python -m unittest discover -s tests -v
-python -m unittest discover -s val/tests -v
 ```
 
-`npm run build` 同时编译主界面和 `val/ui`，产物都在 `dist/`。开发时可用 `npm run dev` 热更新，保持后端在 3000 端口运行。
+`npm run build` 同时编译主界面和 `src/testing`，产物都在 `dist/`。开发时可用 `npm run dev` 热更新，保持后端在 3000 端口运行。
 
 |位置|内容|
 |---|---|
@@ -424,10 +427,11 @@ python -m unittest discover -s val/tests -v
 |backend/route_check.py|编辑器单点净空检查、着地空间与拖动回退|
 |backend/geometry.py|碰撞扫掠与射线求交|
 |backend/sensors.py|多频调度与观测|
+|main.py|主程序入口，解析监听地址、端口、算法和回放目录|
 |backend/main.py|FastAPI 应用、静态资源、仿真与验证的路由注册|
-|val/problems.py、docs/problem-v1.md|单机验证题库、题目格式与校验|
-|src/test-mode.tsx、val/ui/|测试模式入口、环境选择、回放和模型概览|
-|val/server.py|验证接口、进度、回放和共享模型库|
+|backend/problems.py、docs/problem-v1.md|单机验证题库、题目格式与校验|
+|src/test-mode.tsx、src/testing/|测试模式入口、环境选择、回放和模型概览|
+|backend/testing.py、backend/checkpoints.py|验证接口、进度、回放和共享模型库|
 |src/performance.ts|限帧调度及每秒渲染帧数、仿真步数统计|
 |src/WaypointTools.tsx、src/waypoint-drag.ts|工具菜单、三轴投影、拖动与网格吸附|
 |src/container.ts、src/rotation-rings.ts、src/placement.ts|模型姿态、三维旋转环、放置预览和可见吸附点|

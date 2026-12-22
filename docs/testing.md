@@ -1,10 +1,10 @@
-# AeroSwarm 算法验证
+# AeroSwarm 测试模式
 
 仿真与测试共用一个服务。主页面已运行时，点击顶部的「测试模式」即可。
 
 **每次启动都必须传入 `--host` 和 `--port`，两者均无默认值。** `--host` 只填本机可绑定的主机名或 IP 地址，`--port` 填 1–65535 之间的整数。下方命令指定本机回环地址 `127.0.0.1` 和端口 `3000`，对应的网址为 [http://127.0.0.1:3000/](http://127.0.0.1:3000/)。
 
-建议 Python 3.11 或 3.12。仓库内已提供编译好的验证页和离线浏览器运行时。根目录的 `requirements.txt` 已包含仿真、训练、模型导入和回归测试所需的 Python 依赖。自定义脚本额外使用的第三方库需自行安装。
+建议 Python 3.11 或 3.12。仓库已包含编译好的主界面、测试模式和离线浏览器运行时。根目录的 `requirements.txt` 已包含仿真、训练、模型导入和回归测试所需的 Python 依赖。自定义脚本额外使用的第三方库需自行安装。
 
 ## 网页导入 .pt 模型
 
@@ -12,7 +12,7 @@
 
 ```bash
 python -m pip install -r requirements.txt
-python -m val --host 127.0.0.1 --port 3000
+python main.py --host 127.0.0.1 --port 3000
 ```
 
 1. 在 [仿真平台](http://127.0.0.1:3000/) 打开「算法管理」，点「导入 .pt」或拖入文件。在模型列表选择权重和程序干预状态，点「应用并重置仿真」，再按播放键。每架无人机以配置的初始航向校准惯导，之后每 0.1 个仿真秒用当前信标与传感器推理。重置仿真会清空循环状态。
@@ -38,14 +38,14 @@ python -m val --host 127.0.0.1 --port 3000
 
 ## 直接传入算法
 
-下载 [main 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/main.zip)，解压后进入包含 `requirements.txt`、`backend`、`val` 的目录。先用内置示例试跑，随后把命令末尾的 `val/example.py` 换成自己的文件路径。带空格的路径要加引号。
+下载 [main 分支 ZIP](https://github.com/Shang-Luo/UVA-3D/archive/refs/heads/main.zip)，解压后进入包含 `requirements.txt`、`backend`、`main.py` 的目录。先用内置示例试跑，随后把命令末尾的 `examples/example.py` 换成自己的文件路径。带空格的路径要加引号。
 
 **Windows PowerShell**
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m val --host 127.0.0.1 --port 3000 val/example.py
+.\.venv\Scripts\python.exe main.py --host 127.0.0.1 --port 3000 examples/example.py
 ```
 
 **Linux 或 macOS**
@@ -53,7 +53,7 @@ py -3.12 -m venv .venv
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m val --host 127.0.0.1 --port 3000 val/example.py
+.venv/bin/python main.py --host 127.0.0.1 --port 3000 examples/example.py
 ```
 
 打开 [仿真平台](http://127.0.0.1:3000/)，点击顶部的「测试模式」。在「环境设置」点击「进入测试」，点「直线飞行」右侧的「验证」。切到「绕墙飞行」，用同一初始种子分别开启和关闭「程序干预」，可对比刹停和碰撞。内置示例只跟随信标，不会主动绕行。可先把每题测试点数设成 1 加快试跑。服务器所在的终端用 Ctrl+C 停止服务。
@@ -62,14 +62,14 @@ python3 -m venv .venv
 
 以下命令中的 `python` 指上述虚拟环境中的 Python。
 
-- **单个文件**　`python -m val --host 127.0.0.1 --port 3000 /path/to/my_algorithm.py`。脚本在本机独立 Python 子进程里执行，可以使用已安装的 NumPy 和其他库。可从脚本所在目录导入辅助模块。
-- **算法目录**　把可信文件放进 `val/algorithms/` 后运行 `python -m val --host 127.0.0.1 --port 3000`。也可以传入其他目录。新增或修改文件后点击左侧刷新按钮，再从下拉列表选择。下划线或点号开头的文件不参与扫描。每个回合都会启动一个全新的脚本进程，模块变量只在本回合内保留。运行期间请勿改动脚本。
+- **单个文件**　`python main.py --host 127.0.0.1 --port 3000 /path/to/my_algorithm.py`。脚本在本机独立 Python 子进程里执行，可以使用已安装的 NumPy 和其他库。可从脚本所在目录导入辅助模块。
+- **算法目录**　把可信文件放进 `algorithms/` 后运行 `python main.py --host 127.0.0.1 --port 3000`。也可以传入其他目录。新增或修改文件后点击左侧刷新按钮，再从下拉列表选择。下划线或点号开头的文件不参与扫描。每个回合都会启动一个全新的脚本进程，模块变量只在本回合内保留。运行期间请勿改动脚本。
 - **网页导入 .py**　点击左侧「导入 .py」或把一个 UTF-8 脚本拖到页面上。单文件最多 200 KB，使用浏览器 Worker 中的 Pyodide 和随附的标准库。脚本源码只保存在当前页面内存，验证时通过 WebSocket 交换观测和命令。刷新后重新导入同一文件即可找回该算法的结果。请通过 localhost、127.0.0.1 或 HTTPS 打开。网络往返较多，批量验证推荐使用本机文件或目录方式。
-- **训练权重**　可直接使用 `python -m val --host 127.0.0.1 --port 3000 /path/to/best.pt`。也可把可信的模型放入 `val/algorithms/` 再执行 `python -m val --host 127.0.0.1 --port 3000` 以便长期保留。仓库不包含训练权重。
+- **训练权重**　可直接使用 `python main.py --host 127.0.0.1 --port 3000 /path/to/best.pt`。也可把可信的模型放入 `algorithms/` 再执行 `python main.py --host 127.0.0.1 --port 3000` 以便长期保留。仓库不包含训练权重。
 
 仅运行可信文件。本机脚本拥有启动服务的用户权限，子进程用来隔离不同回合的模块状态和处理超时。服务器没有接收源码并在本机执行的接口。如需远程访问，建议使用本机回环地址配合 [SSH 端口转发](../README.md#部署在-linux-服务器)。用 `--runs my_runs` 可选择回放目录。
 
-如果以前在其他端口测试过，浏览器不会自动迁移那个端口的设置和回放索引。原有 `val/runs/` 文件保留在磁盘上。升级前可先导出需要的验证报告。
+如果以前在其他端口测试过，浏览器不会自动迁移那个端口的设置和回放索引。新版默认从根目录的 `runs/` 读取回放。请保留旧版数据，可将整个批次目录复制到 `runs/` 或使用下方的 `--runs` 参数。
 
 ## 编写 step(state)
 
@@ -90,7 +90,7 @@ def step(state):
 
 - 使用同步函数。单步最长 2.5 秒，本机初始化最长 30 秒。不要写主循环或 sleep。每个控制周期为 0.1 秒，物理仿真每秒 200 步。
 - 输入只有 `state["drones"]`。当前控制单机，每架只包含 `id`、`beacon`、`sensors` 和 `samples`。信标给出 `relative`、`kind` 和 `radius`。例如点云为 `d["sensors"].get("lidar", {}).get("points", [])`。算法不能通过接口读取绝对位置、地图或后续航点。
-- 按无人机编号返回可序列化的字典。速度是东、北、上三轴的目标速度，单位 m/s，可加最多 256 字符的 `message`。空字典表示发送零速度。切换航点、降落和复飞由平台执行。详见 [完整接口](../docs/algorithm-api.md) 和 [示例](example.py)。
+- 按无人机编号返回可序列化的字典。速度是东、北、上三轴的目标速度，单位 m/s，可加最多 256 字符的 `message`。空字典表示发送零速度。切换航点、降落和复飞由平台执行。详见 [完整接口](algorithm-api.md) 和 [示例](../examples/example.py)。
 
 ## 运行与结果
 
@@ -100,11 +100,11 @@ def step(state):
 2. 「并行验证数」可选 1–8 路，默认 1 路，实际并行数不超过待跑局数。多路会占用更多 CPU 和内存，建议先试 2 路。每局独立初始化仿真、传感器及算法记忆。当前服务同时只运行一批验证。
 3. 「最大模拟时间」是每局的仿真时间上限，默认 60 秒，允许 1–300 秒。它不限制电脑实际计算耗时。可在验证设置里改变初始种子和每题测试点数（1–100）。
 4. 灰色方块等待验证，蓝色方块正在运行。绿色 **AC** 表示成功到达，红色 **WA** 表示发生碰撞，黑色 **TLE** 表示超时，失锁和任务受阻单独标为琥珀色。并行时按原测试点编号排列。点击已完成的方块回看对应的地图、轨迹、点云和控制指令。空格播放或暂停，左右方向键跳转。视窗两侧的箭头独立折叠侧栏。
-5. 「验证报告」可导出逐局 CSV。结果按算法内容、程序干预、变化率限制、回合数、时限和种子分开保存。仅修改并行数会保留已有结果。每批的 `val/runs/<批次编号>/` 包含 `report.json` 和逐局 JSON。到达率按已完成的局数计算。停止验证、脚本报错、关闭或刷新页面后保留已完成的回合。回放中的绝对坐标仅用于观察和分析。
+5. 「验证报告」可导出逐局 CSV。结果按算法内容、程序干预、变化率限制、回合数、时限和种子分开保存。仅修改并行数会保留已有结果。每批的 `runs/<批次编号>/` 包含 `report.json` 和逐局 JSON。到达率按已完成的局数计算。停止验证、脚本报错、关闭或刷新页面后保留已完成的回合。回放中的绝对坐标仅用于观察和分析。
 
 ### 继续中断的验证
 
-1. 保留整个 `val/runs/<批次编号>/` 目录，包括报告和所有编号回放。解压到新位置时，可在新项目根目录指定旧的回放根目录，例如 `python -m val --host 127.0.0.1 --port 3000 --runs "D:\AeroSwarm\UVA-3D\val\runs"`。
+1. 保留整个 `runs/<批次编号>/` 目录，包括报告和所有编号回放。解压到新位置时，可在新项目根目录指定旧的回放根目录，例如 `python main.py --host 127.0.0.1 --port 3000 --runs "D:\AeroSwarm\UVA-3D\val\runs"`。
 2. 在「测试模式」选用原算法或同一份模型权重，保持每题局数、最大模拟时间、初始种子、程序干预和变化率限制与原批次一致。并行数可以调整。点击「进入测试」。
 3. 在进度条旁点击「继续验证」。若浏览器已清空记录，先将原批次的 `report.json` 或 `report.pending.json` 拖入测试模式，也可通过「导入题目」选择该文件。页面只用文件中的批次编号查找服务端记录，载入后等待你点击「继续验证」。「全部验证」会新建批次。
 
@@ -159,14 +159,14 @@ Windows 暂时拒绝替换 `report.json` 时，程序会自动重试。若仍被
 
 ### 导入与分享题目
 
-选择「环境测试 → 导入题目」载入[示例 JSON](../examples/gate.aeromap.json)，或向测试页拖入题目文件。导入只显示预览，点击该题右侧的「验证」才会启动。可用「导出题目」保存当前选中测试点的初始布局，再通过「仿真设置 → 单机题目」导入修改。详见[题目协议与验证接口](../docs/problem-v1.md)。
+选择「环境测试 → 导入题目」载入[示例 JSON](../examples/gate.aeromap.json)，或向测试页拖入题目文件。导入只显示预览，点击该题右侧的「验证」才会启动。可用「导出题目」保存当前选中测试点的初始布局，再通过「仿真设置 → 单机题目」导入修改。详见[题目协议与验证接口](problem-v1.md)。
 
 本版用独立的结果索引，旧题的记录不会混入新题统计。原有回放文件保留在磁盘上。
 
 ## 开发与回归测试
 
 ```bash
-python -m unittest discover -s val/tests -v
+python -m unittest discover -s tests -v
 ```
 
 修改前端时使用 Node.js 22.12 或更高版本，在根目录执行以下命令。仿真和测试界面统一构建到 `dist/`。
@@ -176,4 +176,4 @@ npm ci
 npm run build
 ```
 
-题库由 `val/problems.py` 生成。验证服务复用 `training` 的仿真环境和安全层，训练课程保持独立。`python -m val --host 127.0.0.1 --port 3000` 会同时提供仿真和测试功能。旧的 `/val/` 书签会跳转到主页面的「测试模式」。HTTP 验证接口仍位于 `/val/api/`，验证 WebSocket 仍使用 `/val/ws`。
+题库由 `backend/problems.py` 生成，测试模式复用 `training` 的仿真环境和安全层。主程序在 `backend/main.py` 注册共享模型库、仿真和测试接口。测试 HTTP 接口使用 `/api/testing/`，WebSocket 使用 `/ws/testing`。详见[题目协议与验证接口](problem-v1.md)。

@@ -3,6 +3,7 @@
 import asyncio
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
@@ -10,7 +11,7 @@ from fastapi import HTTPException, Request
 
 from training.adapter import ActionSpaceError
 
-from .catalog import HERE, MODEL_INSTALL_HINT, controllers
+from .catalog import MODEL_INSTALL_HINT, controllers
 from .flight import Network
 
 MAX_BYTES = 32 * 1024 * 1024
@@ -98,8 +99,8 @@ class Library:
         return meta, network
 
 
-def install(app, folder=HERE / "algorithms"):
-    library = Library(folder)
+def install(app, folder):
+    library = Library(Path(folder).resolve())
     upload_lock = asyncio.Lock()
 
     @app.get("/api/checkpoints")

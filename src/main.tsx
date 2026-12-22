@@ -489,7 +489,7 @@ function App() {
     applyEdit(next, enabled ? "禁飞高度 " + height + " m" : "关闭禁飞高度");
   }
   const [menu, setMenu] = useState(""),
-    [modal, open] = useState(() => (location.hash === "#test" ? "test" : "")),
+    [modal, open] = useState(""),
     [sensor, inspect] = useState("");
   const [events, setEvents] = useState<Event[]>([]),
     [toast, show] = useState(""),
@@ -532,13 +532,6 @@ function App() {
     setMenu(k === menu ? "" : k);
   }
   function close() {
-    if (modal === "test" && location.hash === "#test") {
-      window.history.replaceState(
-        null,
-        "",
-        location.pathname + location.search,
-      );
-    }
     open("");
     inspect("");
     setError("");

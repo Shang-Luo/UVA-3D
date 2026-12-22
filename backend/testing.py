@@ -13,14 +13,14 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
-from .catalog import HERE, MAX_SEED, Request, plan, preview
+from . import ROOT
+from .catalog import MAX_SEED, Request, plan, preview
 from .parallel import policy_bytes, simulator
 from .problems import CASES, Problem
 from .reports import read_report, recover, save_report, store
-from .weights import install
 
 LOG = logging.getLogger("uvicorn.error")
 
@@ -53,9 +53,9 @@ async def native(path):
         "-B",
         "-u",
         "-m",
-        "val.worker",
+        "backend.algorithm_worker",
         str(path),
-        cwd=HERE.parent,
+        cwd=ROOT,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
     )
@@ -277,20 +277,12 @@ async def session(ws, library, runs):
         await asyncio.gather(listener, runner, return_exceptions=True)
 
 
-def register(app, folder, runs):
-    """Register validation APIs before the simulator mounts its static files."""
-    folder = Path(folder).resolve()
+def register(app, library, runs):
+    """Use the simulator's model library and serve batches in the same app."""
     runs = Path(runs).resolve()
     gate = asyncio.Lock()
-    library = app.state.models = install(app, folder)
 
-    @app.get("/val", include_in_schema=False)
-    @app.get("/val/", include_in_schema=False)
-    def redirect():
-        # Older bookmarks enter the same React view as the header button.
-        return RedirectResponse("/#test")
-
-    @app.get("/val/api/catalog")
+    @app.get("/api/testing/catalog")
     def catalog():
         return {
             "algorithms": library.catalog(),
@@ -300,11 +292,11 @@ def register(app, folder, runs):
             ],
         }
 
-    @app.post("/val/api/problem")
+    @app.post("/api/testing/problem")
     def problem(data: Problem):
         return {"id": data.key, "scene": data.scene(), "problem": data}
 
-    @app.get("/val/api/preview/{case}")
+    @app.get("/api/testing/preview/{case}")
     def layout(case: str, seed: int = 9000000):
         if seed < 0 or seed > MAX_SEED:
             raise HTTPException(400)
@@ -313,11 +305,7 @@ def register(app, folder, runs):
             raise HTTPException(404)
         return cfg
 
-    @app.get("/val/api/example")
-    def sample():
-        return FileResponse(HERE / "example.py", filename="example.py")
-
-    @app.get("/val/api/run/{run_id}/{name}")
+    @app.get("/api/testing/run/{run_id}/{name}")
     def replay(run_id: str, name: str):
         if not re.fullmatch("[0-9a-f]{32}", run_id) or not re.fullmatch(
             r"(report|[0-9]{1,4})\.json", name
@@ -334,7 +322,7 @@ def register(app, folder, runs):
             raise HTTPException(404)
         return FileResponse(path, headers={"Cache-Control": "no-store"})
 
-    @app.websocket("/val/ws")
+    @app.websocket("/ws/testing")
     async def stream(ws: WebSocket):
         origin = ws.headers.get("origin")
         if origin and urlsplit(origin).netloc != ws.headers.get("host"):

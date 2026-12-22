@@ -27,7 +27,7 @@ import {
   speed,
   locate,
 } from "./data";
-import { phases, type V } from "../../src/types";
+import { phases, type V } from "../types";
 import { sourceIndex } from "./cloud";
 const frameRates = [0.25, 0.5, 1, 2, 4, 8];
 function Status({ row }: { row: Flight["stats"] }) {

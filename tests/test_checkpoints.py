@@ -82,9 +82,9 @@ class CheckpointTests(unittest.TestCase):
             self.assertTrue(net.acceleration)
 
     def test_direct_acceleration_matches_live_and_worker_and_bypasses_velocity(self):
-        from val.catalog import Request, preview
-        from val.flight import Flight, Network
-        from val.parallel import policy_bytes
+        from backend.catalog import Request, preview
+        from backend.flight import Flight, Network
+        from backend.parallel import policy_bytes
 
         meta = self.upload(checkpoint(acceleration=True)).json()
         _, _, net = self.app.state.models.resolve(meta["id"])
@@ -101,8 +101,8 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(f.observation["ego"].shape, (1, 40))
         np.testing.assert_array_equal(f.observation["ego"][0, 34:], [0, 0, 0, 0, 0, 1])
         with (
-            patch("val.flight.protect", side_effect=AssertionError),
-            patch("val.flight._slew", side_effect=AssertionError),
+            patch("backend.flight.protect", side_effect=AssertionError),
+            patch("backend.flight._slew", side_effect=AssertionError),
             patch("backend.engine.Engine.guidance", side_effect=AssertionError),
             patch("backend.engine.limit_ascent", side_effect=AssertionError),
             self.client.websocket_connect("/ws/view") as ws,
@@ -144,7 +144,7 @@ class CheckpointTests(unittest.TestCase):
         state["actor.2.weight"].zero_()
         state["actor.2.bias"].copy_(torch.tensor([0.0, 0.0, 2.0]))
         meta = self.upload(checkpoint(acceleration=True, model=state)).json()
-        with self.client.websocket_connect("/val/ws") as ws:
+        with self.client.websocket_connect("/ws/testing") as ws:
             ws.send_json(
                 {"algorithm": meta["id"], "scope": "straight", "count": 1, "seconds": 3}
             )
@@ -157,7 +157,7 @@ class CheckpointTests(unittest.TestCase):
                     break
         self.assertEqual(row["collision"], "ceiling")
         self.assertEqual(row["interventions"], 0)
-        api = "/val/api/run/" + row["run"]
+        api = "/api/testing/run/" + row["run"]
         config = self.client.get(api + "/report.json").json()["config"]
         trace = self.client.get(api + "/0.json").json()
         for data in (config, trace):
@@ -205,9 +205,9 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(
             self.upload(b"data", **{"content-type": "text/plain"}).status_code, 415
         )
-        with patch("val.weights.MAX_BYTES", 4):
+        with patch("backend.checkpoints.MAX_BYTES", 4):
             self.assertEqual(self.upload(b"12345").status_code, 413)
-        with patch("val.weights.Network", side_effect=AssertionError) as loader:
+        with patch("backend.checkpoints.Network", side_effect=AssertionError) as loader:
             self.assertEqual(self.upload(b"not a checkpoint").status_code, 422)
             loader.assert_not_called()
         self.assertEqual(self.models(), [])
@@ -228,7 +228,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(len({a["id"], b["id"], c["id"]}), 3)
         self.assertEqual(self.models(), [a, b, c])
         self.assertEqual(
-            self.client.get("/val/api/catalog").json()["algorithms"][:3], [a, b, c]
+            self.client.get("/api/testing/catalog").json()["algorithms"][:3], [a, b, c]
         )
         self.assertEqual(list(self.folder.iterdir()), [])
         with TestClient(create_app(self.folder)) as other:
@@ -243,7 +243,7 @@ class CheckpointTests(unittest.TestCase):
         state = Policy().state_dict()
         state["log_std"][0] = torch.nan
         self.assertEqual(self.upload(checkpoint(model=state)).status_code, 422)
-        with patch("val.weights.Network", side_effect=ImportError):
+        with patch("backend.checkpoints.Network", side_effect=ImportError):
             error = self.upload(checkpoint())
             self.assertEqual(error.status_code, 503)
             self.assertIn(
@@ -254,12 +254,12 @@ class CheckpointTests(unittest.TestCase):
     def test_validation_and_live_simulation_share_only_weights(self):
         meta = self.upload(checkpoint()).json()
         self.assertFalse((self.folder / "runs").exists())
-        cfg = self.client.get("/val/api/preview/straight").json()
+        cfg = self.client.get("/api/testing/preview/straight").json()
         cfg["algorithm"] = "custom"
         cfg["drones"][0]["yaw"] = 0
         cfg["loop"] = False
         for safety in (False, True):
-            with self.client.websocket_connect("/val/ws") as ws:
+            with self.client.websocket_connect("/ws/testing") as ws:
                 ws.send_json(
                     {
                         "algorithm": meta["id"],
@@ -276,7 +276,7 @@ class CheckpointTests(unittest.TestCase):
                         row = msg["row"]
                     if msg["type"] == "complete":
                         break
-            trace = self.client.get(f"/val/api/run/{row['run']}/0.json").json()
+            trace = self.client.get(f"/api/testing/run/{row['run']}/0.json").json()
             self.assertEqual(meta, trace["algorithm"])
             self.assertEqual(safety, trace["safety"])
             self.assertEqual(len(trace["frames"]), 11)
@@ -302,7 +302,7 @@ class CheckpointTests(unittest.TestCase):
         meta = self.upload(checkpoint()).json()
 
         def simulate(width):
-            with self.client.websocket_connect("/val/ws") as ws:
+            with self.client.websocket_connect("/ws/testing") as ws:
                 ws.send_json(
                     {
                         "algorithm": meta["id"],
@@ -324,7 +324,7 @@ class CheckpointTests(unittest.TestCase):
                     if message["type"] == "result":
                         row = message["row"]
                         trace = self.client.get(
-                            f"/val/api/run/{row['run']}/{row['index']}.json"
+                            f"/api/testing/run/{row['run']}/{row['index']}.json"
                         ).json()
                         trajectories[row["seed"]] = trace["frames"]
                         self.assertIn(row["seed"], live)
@@ -348,8 +348,8 @@ class CheckpointTests(unittest.TestCase):
     def test_activation_trace_matches_policy_and_does_not_change_actions(self):
         import torch
 
-        from val.catalog import Request
-        from val.flight import Flight, Network, activation
+        from backend.catalog import Request
+        from backend.flight import Flight, Network, activation
 
         for kind, width in (("teacher", 128), ("student", 64), ("no_gru", 128)):
             with self.subTest(model=kind):
@@ -386,8 +386,8 @@ class CheckpointTests(unittest.TestCase):
 
     def test_model_ids_cannot_select_arbitrary_paths_or_python(self):
         (self.folder / "test.py").write_text("raise AssertionError()")
-        key = self.client.get("/val/api/catalog").json()["algorithms"][0]["id"]
-        cfg = self.client.get("/val/api/preview/straight").json()
+        key = self.client.get("/api/testing/catalog").json()["algorithms"][0]["id"]
+        cfg = self.client.get("/api/testing/preview/straight").json()
         cfg["algorithm"] = "custom"
         with self.client.websocket_connect("/ws/view") as ws:
             for bad in ["a.pt", "pt-" + "0" * 64, key]:

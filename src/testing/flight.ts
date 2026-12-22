@@ -2,7 +2,7 @@ import { Mesh } from "three";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
-import { World, xyz } from "../../src/world";
+import { World, xyz } from "../world";
 import {
   layerKeys,
   wallLayer,
@@ -11,7 +11,7 @@ import {
   type V,
   type View,
   type Scene,
-} from "../../src/types";
+} from "../types";
 import { type Flight, locate } from "./data";
 import { RecordedCloud, type CloudMode } from "./cloud";
 
