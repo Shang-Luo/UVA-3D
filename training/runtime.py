@@ -70,7 +70,12 @@ def policy_load(path, device="cpu"):
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     if checkpoint.get("action_space") != ACTION_SPACE:
         raise ValueError("需要加速度版检查点，旧速度模型不可用于续训或评测")
-    policy = Policy(checkpoint["kind"])
+    if checkpoint["kind"] == "attention":
+        from .attention import AttentionPolicy
+
+        policy = AttentionPolicy(**checkpoint["attention_config"])
+    else:
+        policy = Policy(checkpoint["kind"])
     policy.load_state_dict(checkpoint["model"])
     return policy.to(device).eval(), checkpoint
 

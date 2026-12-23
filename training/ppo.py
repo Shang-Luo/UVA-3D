@@ -12,6 +12,7 @@ from torch.nn.utils import clip_grad_norm_
 from tqdm import tqdm
 
 from .adapter import ACTION_SPACE, OBS_KEYS
+from .attention import AttentionPolicy, FIELDS
 from .curriculum import STAGES
 from .env import COLLISION_REWARD
 from .losses import DistillLoss, advantages, ppo_loss, risk_targets
@@ -35,17 +36,23 @@ class Rollout:
     def __init__(self, vec, policy, teacher, device, bar=None):
         self.vec, self.policy, self.teacher, self.device = vec, policy, teacher, device
         self.bar = bar
-        self.hidden = torch.zeros(1, vec.size, policy.hidden_size, device=device)
+        self.attention = isinstance(policy, AttentionPolicy)
+        self.hidden = (
+            None
+            if self.attention
+            else torch.zeros(1, vec.size, policy.hidden_size, device=device)
+        )
         self.teacher_hidden = None
 
     @torch.no_grad()
     def collect(self, steps, length):
         v, device = self.vec, self.device
         buffer, chunks, endpoints, episodes = {}, [], [], []
+        prefix = self.hidden
         replay = None
         self.policy.eval()
         for t in range(steps):
-            if t % length == 0:
+            if not self.attention and t % length == 0:
                 chunks.append(self.hidden[0].cpu())
             obs = single(v.obs, device)
             reset = torch.as_tensor(v.reset_mask, device=device)[:, None]
@@ -76,7 +83,13 @@ class Rollout:
                 ids = torch.from_numpy(np.flatnonzero(trunc & ~term))
                 # Advance a copy of this episode's memory, never the new episode's.
                 last = self.policy(
-                    single(final, device), self.hidden.index_select(1, ids.to(device))
+                    single(final, device),
+                    {
+                        k: x.index_select(0, ids.to(device))
+                        for k, x in self.hidden.items()
+                    }
+                    if self.attention
+                    else self.hidden.index_select(1, ids.to(device)),
                 )
                 endpoints.append((ids, t, last["value"][:, 0].cpu()))
             old.update(
@@ -119,12 +132,47 @@ class Rollout:
         buffer["risk"], buffer["risk_mask"] = risk_targets(
             buffer["hit"], buffer["term"] | buffer["trunc"]
         )
+        if self.attention:
+            return window_data(buffer, prefix, self.policy.window), episodes, replay
         data = {k: segments(x, length) for k, x in buffer.items()}
         data["initial"] = torch.stack(chunks, 1).flatten(0, 1)
         return data, episodes, replay
 
 
+def window_data(buffer, prefix, window):
+    """Keep one raw copy per frame. Unfold produces views, never K copies."""
+    views = {}
+    for k in FIELDS:
+        frames = buffer[k]
+        if prefix is not None:
+            frames = torch.cat((prefix[k].cpu(), frames), 1)
+        pad = window - 1 + buffer[k].size(1) - frames.size(1)
+        if pad:
+            # The first observation after padding always has reset=True.
+            frames = torch.cat(
+                (frames.new_zeros(frames.size(0), pad, *frames.shape[2:]), frames), 1
+            )
+        views[k] = frames.unfold(1, window, 1).movedim(-1, 2)
+    return {k: v for k, v in buffer.items() if k not in FIELDS} | {"windows": views}
+
+
 def minibatches(data, batch_size, device):
+    if "windows" in data:
+        indices = data["valid"].nonzero()
+        for ids in torch.randperm(len(indices)).split(batch_size):
+            if not len(ids):
+                continue
+            row, step = indices[ids].unbind(1)
+            batch = {k: v[row, step].to(device) for k, v in data["windows"].items()}
+            batch.update(
+                {
+                    k: v[row, step, None].to(device)
+                    for k, v in data.items()
+                    if k != "windows"
+                }
+            )
+            yield batch
+        return
     for ids in torch.randperm(len(data["valid"])).split(batch_size):
         if data["valid"][ids].any():
             yield {k: v.index_select(0, ids).to(device) for k, v in data.items()}
@@ -132,6 +180,10 @@ def minibatches(data, batch_size, device):
 
 def forward(policy, batch):
     # Rewards, event flags, returns and teacher targets belong to the loss only.
+    if isinstance(policy, AttentionPolicy):
+        return policy(
+            {k: batch[k] for k in FIELDS if k != "reset"}, reset=batch["reset"]
+        )
     obs = {key: batch[key] for key in OBS_KEYS}
     return policy(obs, batch["initial"].unsqueeze(0), batch["reset"])
 
@@ -203,7 +255,14 @@ def learner(args, device):
     if args.resume or args.init:
         policy, state = policy_load(args.resume or args.init, device)
     else:
-        policy = Policy(args.kind).to(device)
+        if args.kind == "attention":
+            policy = AttentionPolicy(
+                args.window, args.width, args.layers, args.heads
+            ).to(device)
+        else:
+            policy = Policy(args.kind).to(device)
+    if not isinstance(policy, AttentionPolicy) and args.rollout % args.seq_len:
+        raise ValueError("rollout must be divisible by seq_len for recurrent models")
     teacher = objective = teacher_id = None
     params = list(policy.parameters())
     if args.teacher:
@@ -398,6 +457,8 @@ def train(args):
         unshielded=True,
         stages=STAGES,
     )
+    if isinstance(policy, AttentionPolicy):
+        settings.update(policy.config)
     faults = {"delay": args.delay, "drop": args.drop, "blackout": args.blackout}
     batch = args.envs * args.rollout
     remaining = (args.steps - progress.steps + batch - 1) // batch
@@ -454,6 +515,7 @@ def train(args):
                     state = dict(
                         action_space=ACTION_SPACE,
                         kind=policy.kind,
+                        attention_config=getattr(policy, "config", None),
                         model=policy.state_dict(),
                         optimizer=opt.state_dict(),
                         **asdict(progress),

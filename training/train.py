@@ -10,7 +10,7 @@ def parse_args(argv=None):
     from .env import STAGES
 
     p = argparse.ArgumentParser(
-        description="PointNet + recurrent PPO, direct acceleration (m/s²), no safety intervention",
+        description="PointNet/attention PPO, direct acceleration (m/s²), no safety intervention",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument(
@@ -94,7 +94,9 @@ def parse_args(argv=None):
         help="probability of explicit loss of beacon lock per step",
     )
     p.add_argument(
-        "--kind", choices=["teacher", "no_gru", "student"], default="teacher"
+        "--kind",
+        choices=["teacher", "no_gru", "student", "attention"],
+        default="teacher",
     )
     p.add_argument(
         "--resume", type=Path, help="restore PPO state; --steps is the new total"
@@ -144,6 +146,12 @@ def parse_args(argv=None):
         help="save an offline HTML trajectory for worker 0 on episode end",
     )
     p.set_defaults(render=False)
+    p.add_argument(
+        "--window", type=int, default=32, help="attention frames including current"
+    )
+    p.add_argument("--width", type=int, default=256)
+    p.add_argument("--layers", type=int, default=6)
+    p.add_argument("--heads", type=int, default=8)
     a = p.parse_args(argv)
     for k in (
         "steps",
@@ -166,7 +174,7 @@ def parse_args(argv=None):
         p.error("--keep-intermediate cannot be negative")
     if not math.isfinite(a.lr) or a.lr <= 0:
         p.error("--lr must be positive and finite")
-    if a.rollout % a.seq_len:
+    if a.kind != "attention" and not (a.resume or a.init) and a.rollout % a.seq_len:
         p.error("--rollout must be divisible by --seq-len")
     if not (0 <= a.drop <= 1 and 0 <= a.blackout <= 1):
         p.error("probabilities must be in [0,1]")

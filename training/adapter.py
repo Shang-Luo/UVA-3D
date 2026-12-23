@@ -289,6 +289,7 @@ class Adapter:
         return encoded, distance, radius, kind, True, False
 
     def observe(self, drone, now, previous, switched=False):
+        dt = now - self._frames[-1][0] if self._frames else 0.0
         self._ingest(drone, now)
         rot = rotation(self._rpy[None])[0].astype(np.float32)
         # Neighbor packets arrive in the body frame at acquisition. Keep the
@@ -363,6 +364,7 @@ class Adapter:
         )
         points = np.concatenate((raw, np.asarray(endpoints, np.float32).reshape(-1, 3)))
         features = {
+            "dt": np.array([dt], np.float32),
             "lidar": lidar,
             "lidar_mask": mask,
             "neighbors": peers,

@@ -152,6 +152,7 @@ class AdapterTests(unittest.TestCase):
         }
         obs = a.observe(packet, 0, ZERO)
         expected = {
+            "dt": (1,),
             "lidar": (594, 4),
             "lidar_mask": (594,),
             "neighbors": (16, 8),
