@@ -1,5 +1,7 @@
 # AeroSwarm 无人机集群仿真平台
 
+本分支提供[内置信标导航专家模仿学习](training/IMITATION.md)。可以直接采集三维 A* 专家示范，训练加速度策略，独立评估后再用 PPO 微调。
+
 本分支的单机强化学习程序见 [PointNet + 循环 PPO 加速度训练与服务器部署](training/README.md)。十张地图按难度分阶段训练，默认无渲染，全程关闭自主飞行干预。训练不需要启动网页。
 
 适用于集群算法、队形、感知数据接口和航线的桌面实验。FastAPI + NumPy 负责时间推进、运动、碰撞和采样。React + TypeScript + Three.js 负责编辑与渲染。WebSocket 的每个连接拥有独立仿真。单文件算法通过本地打包的 Pyodide 在浏览器 Worker 内执行。

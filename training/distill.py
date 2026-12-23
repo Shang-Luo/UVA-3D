@@ -2,7 +2,6 @@
 
 import argparse
 import json
-from itertools import islice
 from pathlib import Path
 from time import monotonic
 
@@ -14,33 +13,8 @@ from .env import STAGES
 from .losses import DistillLoss
 from .model import Policy
 from .runtime import Logger, configure, policy_load, save, tensor_obs
+from .sequences import chunks
 from .trajectories import LABELS, checkpoint_id, collect, dataset
-
-
-def _rows(paths):
-    """Stream aircraft histories; do not load a whole dataset into memory."""
-    for path in paths:
-        with np.load(path, allow_pickle=False) as shard:
-            arrays = {k: shard[k] for k in (*OBS_KEYS, *LABELS, "valid", "reset")}
-        for i in range(len(arrays["valid"])):
-            yield {k: value[i] for k, value in arrays.items()}
-
-
-def _chunks(paths, size, length):
-    """Pad shorter rows only at the end. Each batch begins at an episode reset."""
-    rows = _rows(paths)
-    while batch := list(islice(rows, size)):
-        longest = max(len(row["valid"]) for row in batch)
-        for start in range(0, longest, length):
-            count = min(length, longest - start)
-            chunk = {}
-            for key, value in batch[0].items():
-                dest = np.zeros((len(batch), count, *value.shape[1:]), value.dtype)
-                for i, row in enumerate(batch):
-                    part = row[key][start : start + count]
-                    dest[i, : len(part)] = part
-                chunk[key] = dest
-            yield start, chunk
 
 
 def _losses(args, student, objective, paths, size, rng, repeat=False):
@@ -49,7 +23,7 @@ def _losses(args, student, objective, paths, size, rng, repeat=False):
         if rng is not None:
             rng.shuffle(paths)
         samples = 0
-        for start, chunk in _chunks(paths, size, args.seq_len):
+        for start, chunk in chunks(paths, size, args.seq_len, LABELS):
             if start == 0:
                 hidden = None
             batch = tensor_obs(chunk, args.device)

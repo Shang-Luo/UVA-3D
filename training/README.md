@@ -1,6 +1,8 @@
 # 单机加速度训练
 
-本分支 `train_without_Collision-intervention` 使用 **PointNet + GRU + 循环 PPO**。训练、评估、轨迹采集和学生蒸馏使用同一套三轴加速度接口。自主飞行从第一步起关闭程序干预。训练不启动网页，不监听端口，不需要 Node.js。
+从专家动作开始训练请先看[信标导航器行为克隆](IMITATION.md)。下文介绍 PPO 与神经网络蒸馏。
+
+本分支 `train_Imitation-Learning` 使用 **PointNet + GRU + 循环 PPO**。训练、评估、轨迹采集和学生蒸馏使用同一套三轴加速度接口。自主飞行从第一步起关闭程序干预。训练不启动网页，不监听端口，不需要 Node.js。
 
 ## 在 GPU 服务器上运行
 
@@ -8,7 +10,7 @@
 
 ```bash
 cd /root/autodl-tmp
-git clone --depth 1 --single-branch --branch train_without_Collision-intervention https://github.com/Shang-Luo/UVA-3D.git uva-accel
+git clone --depth 1 --single-branch --branch train_Imitation-Learning https://github.com/Shang-Luo/UVA-3D.git uva-accel
 cd uva-accel
 git rev-parse --short HEAD
 nvidia-smi
