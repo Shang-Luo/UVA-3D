@@ -63,6 +63,9 @@ class Engine:
         self.vision = None
         self.commands = None
         self.pilot = None
+        # New velocity courses score a ceiling strike instead of letting the
+        # legacy ascent governor invisibly brake an unassisted policy.
+        self.ceiling_collision = False
         self._view_scan = None
         self.contact = self.world.collision(self.pos, self.pos, self.rot, self.rot)
         self.plan = []
@@ -221,7 +224,7 @@ class Engine:
         else:
             desired = self.guidance()
             acc = limited((desired - self.vel) * 4.0, MAX_ACCEL)
-            if self.cfg.ceiling.enabled:
+            if self.cfg.ceiling.enabled and not self.ceiling_collision:
                 limit_ascent(
                     acc, self.vel[:, 2], self.cfg.ceiling.height - self.pos[:, 2]
                 )
@@ -230,10 +233,13 @@ class Engine:
             self.history = [{} for _ in self.cfg.drones]
         vel = self.vel + acc * DT
         pos = self.pos + (vel + self.vel) * (0.5 * DT)
-        if self.cfg.ceiling.enabled and acceleration is not None:
+        if self.cfg.ceiling.enabled and (
+            acceleration is not None or self.ceiling_collision
+        ):
             # The unshielded training task treats ceiling crossings as contacts.
-            if pos[0, 2] > self.cfg.ceiling.height:
-                self.contact = self.world.ids[0], "禁飞高度"
+            above = pos[:, 2] > self.cfg.ceiling.height
+            if above.any():
+                self.contact = self.world.ids[int(above.argmax())], "禁飞高度"
                 return False
         elif self.cfg.ceiling.enabled:
             # Bound floating-point drift at the plane.

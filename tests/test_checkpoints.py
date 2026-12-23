@@ -12,15 +12,21 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
-from training.adapter import ACCELERATION_SPACE
+from training.adapter import ACCELERATION_SPACE, VELOCITY_SPACE
 
 
-def checkpoint(kind="teacher", *, acceleration=False, **extra):
+def checkpoint(kind="teacher", *, acceleration=False, velocity40=False, **extra):
     import torch
 
     from training.model import Policy
 
-    state = Policy(kind, acceleration=acceleration).state_dict()
+    state = Policy(kind, acceleration=acceleration, velocity40=velocity40).state_dict()
+    if velocity40:
+        extra.setdefault("format", "velocity-course-v1")
+        extra.setdefault("action_space", VELOCITY_SPACE)
+        # tanh(atanh(0.75)) * 2 gives a 1.5 m/s forward speed.
+        state["actor.2.weight"].zero_()
+        state["actor.2.bias"].copy_(torch.atanh(torch.tensor([0.75, 0.0, 0.0])))
     if acceleration:
         extra.setdefault("action_space", ACCELERATION_SPACE)
         # Fixed mean. The reference radial projection gives exactly 3.3 m/s².
@@ -59,6 +65,9 @@ class CheckpointTests(unittest.TestCase):
     def test_action_contract_is_checked_for_web_and_local_models(self):
         for data in (
             checkpoint(action_space=ACCELERATION_SPACE),
+            checkpoint(action_space=VELOCITY_SPACE),
+            checkpoint(velocity40=True, action_space=None),
+            checkpoint(velocity40=True, args={"action_space": ACCELERATION_SPACE}),
             checkpoint(acceleration=True, action_space=None),
             checkpoint(acceleration=True, action_space="unknown"),
             checkpoint(acceleration=True, args={"action_space": "unknown"}),
@@ -80,6 +89,121 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual(local["sha256"], meta["sha256"])
             _, _, net = self.app.state.models.resolve(local["id"])
             self.assertTrue(net.acceleration)
+
+    def test_velocity_course_import_worker_and_live_use_velocity_units(self):
+        from backend.catalog import Request, preview
+        from backend.flight import Flight, Network
+        from backend.parallel import policy_bytes
+
+        payload = checkpoint(velocity40=True, stage="09", args={"ego": 40})
+        meta = self.upload(payload, "renamed.pt").json()
+        self.assertEqual(meta["action_space"], "velocity_flu_mps_v1")
+        self.assertNotIn("max_accel", meta)
+        (self.folder / "course.pt").write_bytes(payload)
+        local = next(m for m in self.models() if m["name"] == "course.pt")
+        self.assertEqual(local["action_space"], meta["action_space"])
+        _, _, net = self.app.state.models.resolve(local["id"])
+        worker = Network(io.BytesIO(policy_bytes(net)))
+        self.assertFalse(worker.acceleration)
+        self.assertTrue(worker.velocity40)
+        req = Request(algorithm=meta["id"], scope="wall", safety=False)
+        job = ("wall", req.seed)
+        f = Flight(job, req, meta, worker)
+        self.assertFalse(f.rate_limit)
+        self.assertEqual(f.observation["ego"].shape, (1, 40))
+        with (
+            patch("backend.flight._approach", side_effect=AssertionError),
+            patch("backend.flight._slew", side_effect=AssertionError),
+            patch("training.brake.Brake.apply", side_effect=AssertionError),
+            patch("backend.engine.limit_ascent", side_effect=AssertionError),
+            self.client.websocket_connect("/ws/view") as ws,
+        ):
+            ws.send_json(
+                {
+                    "scene": preview(*job).model_dump(mode="json"),
+                    "checkpoint": meta["id"],
+                    "safety": False,
+                }
+            )
+            self.assertTrue(ws.receive_json()["loaded"])
+            for i in range(6):
+                f.advance()
+                if i == 0:
+                    self.assertEqual(f.frames[-1]["decision"]["action"], [0.75, 0, 0])
+                    self.assertEqual(f.frames[-1]["executed"], [1.5, 0, 0])
+                ego = f.observation["ego"][0]
+                state = f.states[0]
+                np.testing.assert_allclose(
+                    ego[22:25], f.previous[0] @ state.rotation / 3
+                )
+                np.testing.assert_allclose(ego[34:37], state.velocity / 6)
+                np.testing.assert_allclose(ego[37:40], state.rotation[2])
+                ws.send_json({"steps": 20})
+                live = ws.receive_json()
+                np.testing.assert_array_equal(
+                    live["drones"][0]["position"], f.engine.pos[0]
+                )
+        self.assertEqual(f.result()["limits"]["xy"], 2)
+        self.assertEqual(f.result()["stats"]["interventions"], 0)
+
+    def test_velocity_course_switches_are_independent(self):
+        from backend.catalog import Request
+        from backend.flight import Flight, Network
+
+        net = Network(io.BytesIO(checkpoint(velocity40=True)))
+        for safety, rate in ((False, True), (True, False), (True, True)):
+            req = Request(
+                algorithm="test", scope="wall", safety=safety, rate_limit=rate
+            )
+            f = Flight(("wall", req.seed), req, {}, net)
+            with patch.object(
+                f.brake, "apply", return_value=(np.zeros(3), "swept_brake")
+            ) as brake:
+                f.advance()
+            self.assertEqual(brake.called, safety)
+            frame = f.frames[-1]
+            self.assertEqual(frame["decision"]["slew"], rate)
+            self.assertEqual(frame["executed"], [0, 0, 0] if safety else [0.2, 0, 0])
+
+    def test_velocity_course_retains_transit_action_but_clears_takeoff(self):
+        from backend.catalog import Request
+        from backend.flight import Flight, Network
+        from backend.model import Waypoint
+        from backend.problems import Problem
+
+        problem = Problem(
+            format="aeroswarm.problem",
+            version=1,
+            title="复飞",
+            description="中途点、降落、再起飞",
+            start=(0, 0, 2),
+            ceiling=5,
+            obstacles=[],
+            waypoints=[
+                Waypoint(kind="transit", position=(1, 0, 2), radius=0.45),
+                Waypoint(kind="land", position=(2.5, 0, 0), radius=0.7),
+                Waypoint(kind="transit", position=(5, 0, 2.5), radius=0.45),
+            ],
+        )
+        request = Request(
+            algorithm="test", scope=problem.key, problem=problem, safety=False
+        )
+        net = Network(io.BytesIO(checkpoint(velocity40=True)))
+        f = Flight((request.scope, request.seed), request, {}, net)
+        transit = False
+        for _ in range(180):
+            manual = f.valid[0]
+            done = f.advance()
+            if f.info["switched"][0] and manual:
+                self.assertGreater(np.linalg.norm(f.previous), 1)
+                transit = True
+            if not manual and f.valid[0]:
+                self.assertTrue(transit)
+                np.testing.assert_array_equal(f.observation["ego"][0, 22:25], [0, 0, 0])
+                return
+            if done:
+                break
+        self.fail("automatic relaunch did not return control to the model")
 
     def test_direct_acceleration_matches_live_and_worker_and_bypasses_velocity(self):
         from backend.catalog import Request, preview

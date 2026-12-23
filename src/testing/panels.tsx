@@ -51,6 +51,7 @@ import { Modal } from "./telemetry";
 import {
   accelerationLimit,
   CheckpointButton,
+  isVelocity40,
   modelInfo,
   modelOption,
 } from "../checkpoints";
@@ -540,6 +541,7 @@ export function LeftPanel({
               {model.imported ? "服务内存" : "本机文件"} ·{" "}
               {model.sha256.slice(0, 8)}
               {accelerationLimit(model) && " · 加速度直控，两个开关固定关闭"}
+              {isVelocity40(model) && " · 关闭两个开关可测试自主飞行"}
               {model.experiment_d && " · 竹林起训练时关闭干预"}
             </small>
           )}

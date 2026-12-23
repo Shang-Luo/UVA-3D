@@ -107,20 +107,17 @@ export const elapsed = (v: number) => {
     String(cs % 100).padStart(2, "0")
   );
 };
-export const reasonLabel = (v?: string) =>
-  !v
-    ? "正常放行"
-    : v === "acceleration_changed"
-      ? "加速度不一致"
-      : v === "coverage"
-        ? "感知覆盖不足"
-        : v === "emergency_brake"
-          ? "紧急制动"
-          : v === "scaled_0"
-            ? "制动至零"
-            : v.startsWith("scaled_")
-              ? "限速至 " + percent(Number(v.slice(7)))
-              : v;
+export function reasonLabel(v?: string) {
+  if (!v) return "正常放行";
+  if (v === "acceleration_changed") return "加速度不一致";
+  if (v === "coverage") return "感知覆盖不足";
+  if (v === "emergency_brake") return "紧急制动";
+  if (v === "swept_brake") return "预测碰撞制动";
+  if (v === "near_rest") return "近障低速刹停";
+  if (v === "scaled_0") return "制动至零";
+  if (v.startsWith("scaled_")) return "限速至 " + percent(Number(v.slice(7)));
+  return v;
+}
 export function locate(samples: Sample[], t: number) {
   // Last time point before the display instant, including sub-tick contacts.
   let lo = 0,

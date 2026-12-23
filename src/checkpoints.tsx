@@ -23,12 +23,21 @@ export function accelerationLimit(a?: Algorithm) {
     : undefined;
 }
 
+export function isVelocity40(a?: Algorithm) {
+  return a?.action_space === "velocity_flu_mps_v1";
+}
+
+function controlLabel(a: Algorithm) {
+  if (accelerationLimit(a)) return "加速度";
+  return isVelocity40(a) ? "速度 · 40 维" : "速度";
+}
+
 export function modelInfo(a: Algorithm) {
   const kind =
     a.model === "teacher" ? "教师" : a.model === "student" ? "学生" : "无 GRU";
   return [
     kind,
-    accelerationLimit(a) ? "加速度" : "速度",
+    controlLabel(a),
     a.experiment_d && "实验 D",
     (a.steps ?? 0).toLocaleString("en-US") + " 步",
   ]
@@ -37,11 +46,7 @@ export function modelInfo(a: Algorithm) {
 }
 
 export function modelOption(a: Algorithm) {
-  const label = accelerationLimit(a)
-    ? "加速度"
-    : a.experiment_d
-      ? "速度 · D"
-      : "速度";
+  const label = a.experiment_d ? "速度 · D" : controlLabel(a);
   return [a.name, label, a.sha256.slice(0, 8)].join(" · ");
 }
 

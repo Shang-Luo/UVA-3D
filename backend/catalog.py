@@ -7,7 +7,7 @@ from pydantic import Field
 
 from backend.engine import MAX_ACCEL
 from backend.model import Model
-from training.adapter import ActionSpaceError, uses_acceleration
+from training.adapter import VELOCITY_SPACE, ActionSpaceError, uses_acceleration
 
 from . import ROOT
 from .problems import CASES, Problem, builtin
@@ -38,6 +38,8 @@ class Request(Model):
         """Resolve legacy defaults and record the settings actually used."""
         if getattr(network, "acceleration", False):
             return self.model_copy(update={"safety": False, "rate_limit": False})
+        if getattr(network, "velocity40", False) and self.rate_limit is None:
+            return self.model_copy(update={"rate_limit": False})
         if self.rate_limit is None:
             return self.model_copy(update={"rate_limit": network is not None})
         return self
@@ -54,6 +56,8 @@ def checkpoint_metadata(data):
     info = {"model": kind, "steps": int(data.get("steps", 0)), "stage": stage}
     if uses_acceleration(data):
         info.update(action_space=data["action_space"], max_accel=MAX_ACCEL)
+    elif data.get("action_space") == VELOCITY_SPACE:
+        info.update(action_space=VELOCITY_SPACE)
     elif settings.get("experiment_d") is True:
         info["experiment_d"] = True
     return info

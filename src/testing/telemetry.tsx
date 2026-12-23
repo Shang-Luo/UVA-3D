@@ -28,6 +28,7 @@ import {
   locate,
 } from "./data";
 import { phases, type V } from "../types";
+import { isVelocity40 } from "../checkpoints";
 import { sourceIndex } from "./cloud";
 const frameRates = [0.25, 0.5, 1, 2, 4, 8];
 function Status({ row }: { row: Flight["stats"] }) {
@@ -237,7 +238,8 @@ export function Details({
   const { f, source, d } = commandSample(flight, at);
   const limits = flight.limits;
   const acceleration = "max_accel" in limits;
-  const rateLimit = flight.rate_limit ?? !script;
+  const velocity40 = isVelocity40(flight.algorithm);
+  const rateLimit = flight.rate_limit ?? (!script && !velocity40);
   const vector = (label: string, v?: number[]) => (
     <tr key={label}>
       <td>{label}</td>
@@ -364,7 +366,7 @@ export function Details({
               <tbody>
                 {vector("轴向限速后", d?.desired)}
                 {rateLimit && vector("变化率限制后", d?.slewed)}
-                {vector("近点减速后", d ? f.command : undefined)}
+                {!velocity40 && vector("近点减速后", d ? f.command : undefined)}
                 {vector("最终下发", f.executed)}
                 {vector("实际速度", f.vel[0])}
               </tbody>
@@ -390,7 +392,8 @@ export function Details({
               {(limits.acc_z * limits.step).toFixed(1)} m/s。
             </>
           )}
-          {!script && !acceleration && "近点减速仍然生效。"}
+          {!script && !acceleration && !velocity40 && "近点减速仍然生效。"}
+          {velocity40 && "模型自行控制接近航点时的速度，越过限高面判为碰撞。"}
           {flight.safety && "安全干预可更快减速。"}实际飞行受动力学约束。
         </p>
         {d?.value !== undefined && (

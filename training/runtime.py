@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from .adapter import uses_acceleration
+from .adapter import VELOCITY_SPACE, uses_acceleration
 
 
 def configure(seed: int, threads: int):
@@ -67,7 +67,11 @@ def policy_load(path, device="cpu"):
     from .model import Policy
 
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    policy = Policy(checkpoint["kind"], acceleration=uses_acceleration(checkpoint))
+    policy = Policy(
+        checkpoint["kind"],
+        acceleration=uses_acceleration(checkpoint),
+        velocity40=checkpoint.get("action_space") == VELOCITY_SPACE,
+    )
     policy.load_state_dict(checkpoint["model"])
     return policy.to(device).eval(), checkpoint
 

@@ -8,7 +8,7 @@ from torch.distributions import Independent, Normal
 
 from backend.engine import MAX_ACCEL
 
-from .adapter import ACCELERATION_EGO, VELOCITY_EGO
+from .adapter import EXTENDED_EGO, VELOCITY_EGO
 
 
 def project_acceleration(u: torch.Tensor) -> torch.Tensor:
@@ -62,19 +62,22 @@ class SetEncoder(nn.Module):
 class Policy(nn.Module):
     """Four-stream PointNet + GRU. Each caller owns its recurrent state."""
 
-    def __init__(self, kind="teacher", *, acceleration=False):
+    def __init__(self, kind="teacher", *, acceleration=False, velocity40=False):
         super().__init__()
         if kind not in ("teacher", "student", "no_gru"):
             raise ValueError(f"Unknown policy kind: {kind}")
         self.kind = kind
         self.acceleration = acceleration
+        self.velocity40 = velocity40
         width = 16 if kind == "student" else 32
         h = self.hidden_size = 4 * width
 
         self.lidar = SetEncoder(4, width, 2 * width, h)
         self.neighbors = SetEncoder(8, width, 2 * width)
         self.ego = encoder(
-            ACCELERATION_EGO if acceleration else VELOCITY_EGO, 2 * width, 2 * width
+            EXTENDED_EGO if acceleration or velocity40 else VELOCITY_EGO,
+            2 * width,
+            2 * width,
         )
         self.beacon = encoder(8, width, width)
         self.fusion = nn.Sequential(

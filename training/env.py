@@ -83,6 +83,7 @@ class Env:
         *,
         scene: Scene | None = None,
         acceleration=False,
+        velocity40=False,
     ):
         if stage not in STAGES:
             raise ValueError(f"未知课程 {stage!r}")
@@ -94,6 +95,7 @@ class Env:
             raise ValueError("drop 和 blackout 必须是 0 到 1 的概率")
         self.stage, self.scene, self.max_steps = stage, scene, max_steps
         self.acceleration = acceleration
+        self.velocity40 = velocity40
         self.delay, self.drop, self.blackout = delay, drop, blackout
         self._finished = True
 
@@ -103,6 +105,7 @@ class Env:
 
     def reset(self, seed: int):
         self.engine = make_engine(self.stage, seed, self.scene)
+        self.engine.ceiling_collision = self.velocity40
         self.ids = tuple(
             self.engine.world.ids[:1]
             if self.stage == "scripted"
@@ -114,7 +117,10 @@ class Env:
         # Keep fault and geometry RNG streams independent for paired comparisons.
         self.rng = np.random.default_rng([seed, 1])
         self.previous = np.zeros((self.n, 3), dtype=np.float32)
-        self.adapters = [Adapter(acceleration=self.acceleration) for _ in self.ids]
+        self.adapters = [
+            Adapter(acceleration=self.acceleration, velocity40=self.velocity40)
+            for _ in self.ids
+        ]
         self._queues = [deque() for _ in self.ids]
         self.valid = self._manual()
         return self._observe(np.zeros(self.n, dtype=bool))
@@ -253,14 +259,18 @@ class Env:
         switched = passed > 0
         self.valid = self._manual()
         self.previous = executed.copy()
-        # The direct policy retains acceleration across transit beacons only.
-        self.previous[~self.valid if self.acceleration else switched] = 0
+        # Retain policy commands across transit beacons, but never feed an
+        # automatic takeoff command back as the policy's previous action.
+        if self.velocity40 or self.acceleration:
+            self.previous[~valid | ~self.valid] = 0
+        else:
+            self.previous[switched] = 0
         obs = self._observe(switched | (self.valid & ~valid))
 
         collision = ""
         if engine.contact:
             collision = "peer" if engine.contact[1] in engine.world.ids else "obstacle"
-            if self.acceleration and engine.contact[1] == "禁飞高度":
+            if engine.contact[1] == "禁飞高度":
                 collision = "ceiling"
         finished = np.array([m.done for m in engine.missions[: self.n]], dtype=bool)
         success = not collision and bool(finished.all())

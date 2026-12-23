@@ -4,6 +4,7 @@ import {
   accelerationLimit,
   CheckpointButton,
   importCheckpoint,
+  isVelocity40,
   modelInfo,
   modelOption,
 } from "./checkpoints";
@@ -759,7 +760,9 @@ export function Algorithms({
                 </div>
                 <small>
                   {model.experiment_d ? "实验 D 从竹林阶段起关闭干预。" : ""}
-                  开启后可根据传感器数据降速或刹停。
+                  {isVelocity40(model)
+                    ? "开启后可根据点云刹停。越过禁飞高度判为碰撞。"
+                    : "开启后可根据传感器数据降速或刹停。"}
                 </small>
               </>
             )}

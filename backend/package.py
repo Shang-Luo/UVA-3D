@@ -49,6 +49,7 @@ PATTERNS = (
     # weights, installed controllers or saved validation runs into the ZIP.
     "training/__init__.py",
     "training/adapter.py",
+    "training/brake.py",
     "training/curriculum.py",
     "training/env.py",
     "training/model.py",

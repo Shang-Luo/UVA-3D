@@ -28,7 +28,7 @@ import {
 import { defaultLayers, type Scene, type View } from "../types";
 import { type LoadedProblem, readProblem, fromScene } from "../problem";
 import { jsonFile, LayerMenu } from "../ui";
-import { accelerationLimit, importCheckpoint } from "../checkpoints";
+import { accelerationLimit, importCheckpoint, isVelocity40 } from "../checkpoints";
 import {
   type Algorithm,
   type Batch,
@@ -95,10 +95,11 @@ function remember(key: string, value: unknown) {
   }
 }
 function rateKey(m: Algorithm) {
+  if (isVelocity40(m)) return "val.rate_limit.velocity40";
   return "val.rate_limit." + (m.kind === "pt" ? "pt" : "py");
 }
 function readRateLimit(m: Algorithm) {
-  return read(rateKey(m), m.kind === "pt");
+  return read(rateKey(m), m.kind === "pt" && !isVelocity40(m));
 }
 function effective(model: Algorithm, settings: Settings) {
   return accelerationLimit(model)
