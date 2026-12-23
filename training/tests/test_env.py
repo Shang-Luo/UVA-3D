@@ -89,7 +89,7 @@ class TestEnv(unittest.TestCase):
         a, b = first.reset(1), second.reset(1)
         self.assertEqual(
             set(a),
-            {"lidar", "lidar_mask", "neighbors", "neighbors_mask", "ego", "beacon"},
+            {"lidar", "lidar_mask", "neighbors", "neighbors_mask", "ego", "beacon", "dt"},
         )
         for _ in range(3):
             for key in a:

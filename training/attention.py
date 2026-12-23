@@ -3,8 +3,8 @@
 import math
 
 import torch
-from torch import nn
 import torch.nn.functional as F
+from torch import nn
 
 from .adapter import OBS_KEYS, RAYS
 from .model import SetEncoder, encoder, project
@@ -96,7 +96,12 @@ class AttentionPolicy(nn.Module):
             raise ValueError(
                 "Positive dimensions and even attention head size required"
             )
-        self.config = dict(window=window, width=width, layers=layers, heads=heads)
+        self.config = {
+            "window": window,
+            "width": width,
+            "layers": layers,
+            "heads": heads,
+        }
         self.window = window
         self.spatial = Sectors(width)
         self.ego = encoder(38, 64, 128)
@@ -169,15 +174,15 @@ class AttentionPolicy(nn.Module):
         current = {k: v[:, -self.window :] for k, v in current.items()}
         h = self.sequence(current)[:, -1:]
         mu = self.actor(h)
-        return dict(
-            mu=mu,
-            log_std=self.log_std.clamp(-4, 0).expand_as(mu),
-            acceleration=project(mu),
-            value=self.critic(h).squeeze(-1),
-            risk_logit=self.risk(h).squeeze(-1),
-            h_seq=h,
-            h_next={
+        return {
+            "mu": mu,
+            "log_std": self.log_std.clamp(-4, 0).expand_as(mu),
+            "acceleration": project(mu),
+            "value": self.critic(h).squeeze(-1),
+            "risk_logit": self.risk(h).squeeze(-1),
+            "h_seq": h,
+            "h_next": {
                 k: v[:, max(0, v.size(1) - self.window + 1) :]
                 for k, v in current.items()
             },
-        )
+        }

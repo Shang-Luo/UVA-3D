@@ -1,6 +1,35 @@
+# 多空间 Token 自回归 Transformer 训练
+
+本分支沿用 D 版的单机净加速度接口、奖励、PPO、风险头和课程。必须显式指定 `--kind attention` 才会新建 Transformer。省略时仍使用 GRU，便于对照。运行目录为仓库根目录。建议 Python 3.12，先安装与设备匹配的 PyTorch，再安装其余依赖。
+
+```bash
+python -m pip install -r training/requirements.txt
+python -m unittest discover -s training/tests
+python -m training.train --kind attention --window 8 --width 128 --heads 4 --layers 3 --stage straight --envs 4 --workers 0 --rollout 32 --steps 512 --batch-size 16 --epochs 2 --max-steps 48 --eval-episodes 2 --lr 0.0001 --out training/runs/attention-smoke
+```
+
+上面的短跑用于检查采样、优化和保存。正式训练请使用新目录，保留默认 600 步回合上限。以下是 GPU 课程训练起点，资源占用和收敛情况需要实测。
+
+```bash
+python -m training.train --kind attention --curriculum --device cuda --window 32 --width 256 --layers 6 --heads 8 --envs 16 --workers 4 --rollout 128 --batch-size 8 --epochs 4 --lr 0.00005 --steps 5000000 --stage-budget 500000 --out training/runs/attention
+python -m training.evaluate --policy attention=training/runs/attention/latest.pt --stage straight --episodes 20 --out training/runs/attention-eval
+```
+
+续训时保留训练参数，增加 `--resume training/runs/attention/latest.pt` 并指定新的累计步数。模型结构由检查点的 `attention_config` 恢复。不要用 GRU 的 `--init` 初始化 Transformer，该选项会加载原有架构。训练端和离线评估端支持新检查点，旧网页加载器及 GRU 蒸馏流程尚未适配。
+
+## 观测和训练窗口
+
+- 每帧最多 594 个 FLU 点。按方位角八等分和上下半空间分成 16 区。共享逐点 MLP 后拼接各区最大池化、平均池化、最近和平均距离、回波比例与有效标记。空扇区保留方向嵌入。
+- 其余四个 Token 为自身与邻机状态、当前目标、上一拍实际加速度、决策查询。决策间隔由观测时刻差得到，首帧为零。帧内双向、帧间因果，RoPE 时间单位为 0.1 秒。
+- `--window` 包含当前帧。默认 32 帧共 640 个 Token，6 层 8 头，宽度 256，共 5,053,128 个参数。动作使用原始高斯样本计算概率，投影到 5.5 m/s² 以内后执行。评估使用高斯均值。
+- 每个环境独立保存最近 K−1 帧原始观测。PPO 用滑窗视图提取前缀，重新编码并只优化最后一个有效决策。新回合的 reset 隔离左侧填充和旧回合，普通航点切换保留历史。截断在旧回合末观测上估值。
+- `--batch-size` 指每个小批次的决策窗口数，`--seq-len` 仅影响原有循环模型。当前实现重算窗口，显存不足先降低 batch-size，吞吐不足再试 8 帧配置。对比实验请记录每秒环境步数和相同种子的成功率、碰撞率及超时率。
+
+---
+
 # 单机加速度训练
 
-本分支 `train_without_Collision-intervention` 使用 **PointNet + GRU + 循环 PPO**。训练、评估、轨迹采集和学生蒸馏使用同一套三轴加速度接口。自主飞行从第一步起关闭程序干预。训练不启动网页，不监听端口，不需要 Node.js。
+原分支 `train_without_Collision-intervention` 使用 **PointNet + GRU + 循环 PPO**。训练、评估、轨迹采集和学生蒸馏使用同一套三轴加速度接口。自主飞行从第一步起关闭程序干预。训练不启动网页，不监听端口，不需要 Node.js。
 
 ## 在 GPU 服务器上运行
 
@@ -8,7 +37,7 @@
 
 ```bash
 cd /root/autodl-tmp
-git clone --depth 1 --single-branch --branch train_without_Collision-intervention https://github.com/Shang-Luo/UVA-3D.git uva-accel
+git clone --depth 1 --single-branch --branch train_selfattention https://github.com/Shang-Luo/UVA-3D.git uva-accel
 cd uva-accel
 git rev-parse --short HEAD
 nvidia-smi
