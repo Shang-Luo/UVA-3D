@@ -3,6 +3,7 @@
 import errno
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -226,6 +227,31 @@ class ValidationTests(unittest.TestCase):
             models = client.get("/api/testing/catalog").json()["algorithms"]
             self.assertEqual(models[0]["name"], "custom.py")
             self.assertFalse(self.runs.exists())
+
+    def test_entry_html_is_fresh_and_loads_the_test_ui_with_the_simulator(self):
+        root = self.client.get("/")
+        for path in ("/", "/index.html"):
+            with self.subTest(path=path):
+                page = self.client.get(
+                    path, headers={"If-Modified-Since": root.headers["last-modified"]}
+                )
+                self.assertEqual(page.status_code, 200)
+                self.assertEqual(page.headers["cache-control"], "no-store")
+                self.assertEqual(page.content, root.content)
+
+        # A tab opened before an upgrade must not need a retired monitor chunk
+        # to reach the preview. Check the actual prebuilt assets shipped to users.
+        scripts = []
+        assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', root.text)
+        for path in assets:
+            asset = self.client.get(path)
+            self.assertEqual(asset.status_code, 200, path)
+            if path.endswith(".js"):
+                scripts.append(asset.text)
+        self.assertTrue(
+            any("/api/testing/preview/" in script for script in scripts),
+            "Test mode is missing from the initial scripts",
+        )
 
     def test_test_mode_is_part_of_the_root_ui_and_shared_model_library(self):
         with TestClient(app) as client:

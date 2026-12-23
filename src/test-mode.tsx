@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Simulation } from "./client";
 import { get, type Catalog } from "./testing/data";
+// Keep the UI in the simulator bundle so an open tab never has to fetch a
+// retired chunk after an upgrade. Data and rendering still wait for entry.
+import { Validation } from "./testing/monitor";
 import { browserAlgorithm } from "./testing/runner";
 
 // Capture the applied controller once. A reconnect or a simulator telemetry
@@ -11,8 +14,7 @@ async function loadMode(client: Simulation, signal: AbortSignal) {
   const checkpoint = custom ? client.checkpoint : undefined;
   const file = custom && !checkpoint ? client.file : undefined;
   const safety = checkpoint ? client.safety : undefined;
-  const [{ Validation }, initial, entry] = await Promise.all([
-    import("./testing/monitor"),
+  const [initial, entry] = await Promise.all([
     get<Catalog>("/api/testing/catalog", signal),
     file ? browserAlgorithm(new File([file.code], file.name)) : undefined,
   ]);
@@ -28,7 +30,7 @@ async function loadMode(client: Simulation, signal: AbortSignal) {
       ...initial.algorithms.filter((a) => a.id !== checkpoint.id),
     ];
   }
-  return { Validation, props: { initial, checkpoint, safety, entry } };
+  return { initial, checkpoint, safety, entry };
 }
 
 export function TestMode({
@@ -67,7 +69,7 @@ export function TestMode({
       aria-label="测试模式"
     >
       {mode ? (
-        <mode.Validation {...mode.props} leave={close} />
+        <Validation {...mode} leave={close} />
       ) : (
         <div className="testLoading">
           <span role={error ? "alert" : "status"}>

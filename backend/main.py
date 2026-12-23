@@ -1,6 +1,7 @@
 """FastAPI transport. A WebSocket owns one independent simulation."""
 
 import json
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -153,6 +154,20 @@ def worker(request: HttpRequest):
     )
 
 
+class ClientFiles(StaticFiles):
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        # The entry references build-specific filenames. Even identical mtimes
+        # and sizes across upgrades must not validate an obsolete HTML page.
+        if Path(full_path).name == "index.html":
+            return FileResponse(
+                full_path,
+                stat_result=stat_result,
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+        return super().file_response(full_path, stat_result, scope, status_code)
+
+
 def create_app(folder=ALGORITHMS, runs=RUNS):
     """One app, model library and frontend for simulation and validation."""
     app = FastAPI(title="AeroSwarm")
@@ -160,7 +175,7 @@ def create_app(folder=ALGORITHMS, runs=RUNS):
     app.state.models = install_checkpoints(app, folder)
     register_testing(app, app.state.models, runs)
     if (ROOT / "dist").exists():
-        app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="client")
+        app.mount("/", ClientFiles(directory=ROOT / "dist", html=True), name="client")
     return app
 
 

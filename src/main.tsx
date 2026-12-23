@@ -47,7 +47,6 @@ import {
   Orbit,
   LocateFixed,
 } from "lucide-react";
-import { TestMode } from "./test-mode";
 import { useRouteChecks } from "./route-check";
 import { EditHistory, MAX_UNDO } from "./edit-history";
 import { cuboid } from "./container";
@@ -106,6 +105,7 @@ import {
   RouteDetails,
 } from "./editors";
 import "./style.css";
+import { TestMode } from "./test-mode";
 
 const views = {
   orbit: "自由视角",
